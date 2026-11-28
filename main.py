@@ -12,6 +12,7 @@ import edge_tts
 from groq import Groq
 import numpy as np
 import pandas as pd
+import requests
 
 import PIL.Image
 
@@ -215,7 +216,7 @@ def cargar_fuente(tam: int):
   for ruta in FUENTES:
     try:
       return ImageFont.truetype(ruta, tam)
-    except:
+    except Exception:
       continue
   return ImageFont.load_default()
 
@@ -301,7 +302,7 @@ def generar_pines(contenido: dict):
           if url
           else Image.new("RGB", (1080, 1920), (20, 30, 60))
       )
-    except:
+    except Exception:
       img = Image.new("RGB", (1080, 1920), (20, 30, 60))
 
     img = ImageEnhance.Brightness(img).enhance(0.4)
@@ -347,7 +348,7 @@ def generar_post_ig(contenido: dict):
         if url
         else Image.new("RGB", (1080, 1080), (15, 23, 42))
     )
-  except:
+  except Exception:
     img = Image.new("RGB", (1080, 1080), (15, 23, 42))
 
   img = ImageEnhance.Brightness(img).enhance(0.35)
@@ -458,7 +459,7 @@ def descargar_fondos_pexels() -> list:
           for chunk in resp.iter_content(1024 * 256):
             f.write(chunk)
       rutas.append(ruta)
-  except:
+  except Exception:
     pass
   return rutas
 
@@ -481,7 +482,7 @@ def montar_video(script: str, hook: str, archivo_salida: str):
       )
       clip = clip.resize(lambda t: 1 + 0.03 * (t / clip.duration))
       base.append(clip)
-    except:
+    except Exception:
       pass
 
   if base:
@@ -623,12 +624,28 @@ def main():
       )
     f.write(f"=== ENLACE DIRECTO ===\n{enlace}\n")
 
+  yt_dict = contenido.get("youtube_seo") if isinstance(contenido.get("youtube_seo"), dict) else {}
+  pines_lista = contenido.get("pinterest_pins") if isinstance(contenido.get("pinterest_pins"), list) else []
+  primer_pin = pines_lista[0] if pines_lista and isinstance(pines_lista[0], dict) else {}
+
+  titulo_unificado = str(yt_dict.get("title") or primer_pin.get("title") or nombre).strip()
+  desc_unificada = str(yt_dict.get("description") or contenido.get("ig_reel_caption") or "").strip()
+  pin_desc = str(primer_pin.get("description") or desc_unificada).strip()
+
   with open("metadatos_redes.json", "w", encoding="utf-8") as f:
     json.dump(
         {
             "nombre_producto": nombre,
             "palabra_clave": palabra,
             "enlace_hotmart": enlace,
+            "titulo": titulo_unificado,
+            "descripcion": desc_unificada,
+            "enlace": enlace,
+            "tablero": "importación",
+            "tiktok_caption": str(contenido.get("tiktok_caption", "")).strip(),
+            "ig_reel_caption": str(contenido.get("ig_reel_caption", "")).strip(),
+            "linkedin_text": str(contenido.get("linkedin_story", "")).strip(),
+            "pinterest_description": pin_desc,
             "contenido": contenido,
         },
         f,
