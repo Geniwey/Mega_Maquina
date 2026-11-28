@@ -410,7 +410,7 @@ def generar_pdf_linkedin(contenido: dict):
 
 
 # ---------------------------------------------------------------------------
-# 5. MONTAJE DE VÍDEO (CORREGIDO RGB DE BARRA)
+# 5. MONTAJE DE VÍDEO (RECORTE CENTRADO 1080x1920 CORREGIDO)
 # ---------------------------------------------------------------------------
 async def generar_audio(texto: str, archivo: str) -> list:
   com = edge_tts.Communicate(
@@ -474,11 +474,16 @@ def montar_video(script: str, hook: str, archivo_salida: str):
   base = []
   for r in rutas:
     try:
-      clip = (
-          VideoFileClip(r)
-          .without_audio()
-          .resize(height=1920)
-          .crop(x_center=960, width=1080)
+      clip = VideoFileClip(r).without_audio()
+      if clip.w / clip.h > 1080 / 1920:
+        clip = clip.resize(height=1920)
+      else:
+        clip = clip.resize(width=1080)
+      clip = clip.crop(
+          x_center=clip.w / 2,
+          y_center=clip.h / 2,
+          width=1080,
+          height=1920,
       )
       clip = clip.resize(lambda t: 1 + 0.03 * (t / clip.duration))
       base.append(clip)
