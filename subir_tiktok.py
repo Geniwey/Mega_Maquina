@@ -36,7 +36,7 @@ def obtener_ruta_video() -> str:
 
 
 def construir_caption(ruta_metadatos: str = "metadatos_redes.json") -> str:
-    """Lee metadatos_redes.json (si existe) y construye la descripción de TikTok."""
+    """Lee metadatos_redes.json y construye la descripción de TikTok."""
     if not os.path.exists(ruta_metadatos):
         print("AVISO: No se encontró metadatos_redes.json. Se usará texto por defecto.")
         return "Nuevo vídeo disponible. #fyp #actualidad #noticias"
@@ -130,6 +130,47 @@ def normalizar_cookies(raw_cookies_json: str) -> list[dict]:
     return cookies_limpias
 
 
+def cerrar_banners_cookies(page) -> None:
+    """Cierra avisos de cookies si aparecen bloqueando la vista."""
+    for texto in ("Tout accepter", "Accept all", "Aceptar todo"):
+        try:
+            btn = page.locator(f'button:has-text("{texto}")').first
+            if btn.is_visible(timeout=1500):
+                btn.click()
+                time.sleep(1)
+                return
+        except Exception:
+            continue
+
+
+def localizar_input_archivo(page, timeout_seg: int = 35):
+    """Busca input[type='file'] tanto en la página principal como dentro de iframes."""
+    limite = time.time() + timeout_seg
+    while time.time() < limite:
+        for contexto in [page] + list(page.frames):
+            try:
+                loc = contexto.locator('input[type="file"]')
+                if loc.count() > 0:
+                    return loc.first, contexto
+            except Exception:
+                continue
+        time.sleep(1.5)
+    return None, None
+
+
+def buscar_boton_visible(contexto, selectores: list[str]):
+    """Devuelve el primer botón visible que coincida con alguno de los selectores."""
+    for sel in selectores:
+        try:
+            elementos = contexto.locator(sel).all()
+            for el in elementos:
+                if el.is_visible():
+                    return el
+        except Exception:
+            continue
+    return None
+
+
 def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> None:
     """Abre TikTok Studio con las cookies de sesión y publica el vídeo."""
     print(f"[1/4] Iniciando navegador con sesión de TikTok ({len(cookies)} cookies cargadas)...")
@@ -152,6 +193,9 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
             viewport={"width": 1366, "height": 900},
             locale="fr-FR",
         )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
+        )
         context.add_cookies(cookies)
         page = context.new_page()
 
@@ -161,7 +205,8 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
             wait_until="domcontentloaded",
             timeout=60000,
         )
-        time.sleep(5)
+        time.sleep(6)
+        cerrar_banners_cookies(page)
 
         if "/login" in page.url:
             print("ERROR: TikTok redirigió al login. Vuelve a exportar TIKTOK_COOKIES desde tu navegador.")
@@ -169,66 +214,101 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
             sys.exit(1)
 
         print(f"[3/4] Cargando archivo de vídeo ({os.path.basename(video_path)})...")
-        try:
-            input_file = page.locator('input[type="file"]').first
-            input_file.wait_for(state="attached", timeout=30000)
-            input_file.set_input_files(video_path)
-        except PlaywrightTimeoutError:
-            print("ERROR: No se encontró el selector de subida de archivo en TikTok Studio.")
+        input_file, marco_activo = localizar_input_archivo(page, timeout_seg=35)
+
+        if not input_file:
+            print("      Reintentando en ruta alternativa de creador...")
+            page.goto(
+                "https://www.tiktok.com/creator-center/upload",
+                wait_until="domcontentloaded",
+                timeout=60000,
+            )
+            time.sleep(6)
+            cerrar_banners_cookies(page)
+            input_file, marco_activo = localizar_input_archivo(page, timeout_seg=25)
+
+        if not input_file:
+            try:
+                page.screenshot(path="debug_tiktok.png", full_page=True)
+            except Exception:
+                pass
+            print(f"ERROR: No se encontró el selector de subida en TikTok Studio (URL actual: {page.url}).")
             browser.close()
             sys.exit(1)
 
-        try:
-            editor = page.locator('div[contenteditable="true"]').first
-            editor.wait_for(state="visible", timeout=90000)
-            time.sleep(3)
+        input_file.set_input_files(video_path)
+        print("      Archivo cargado en TikTok Studio. Esperando editor...")
 
-            editor.click()
-            page.keyboard.press("Control+A")
-            page.keyboard.press("Backspace")
-            time.sleep(0.5)
-            page.keyboard.insert_text(caption)
-            print("      Descripción insertada correctamente.")
-        except PlaywrightTimeoutError:
+        # Rellenar descripción dentro del marco activo (o página principal)
+        editor_listo = False
+        for contexto_ed in ([marco_activo, page] if marco_activo != page else [page]):
+            try:
+                editor = contexto_ed.locator('div[contenteditable="true"]').first
+                editor.wait_for(state="visible", timeout=75000)
+                time.sleep(3)
+                editor.click()
+                page.keyboard.press("Control+A")
+                page.keyboard.press("Backspace")
+                time.sleep(0.5)
+                page.keyboard.insert_text(caption)
+                print("      Descripción insertada correctamente.")
+                editor_listo = True
+                break
+            except PlaywrightTimeoutError:
+                continue
+
+        if not editor_listo:
             print("AVISO: No se pudo editar la descripción automáticamente; se continuará con la publicación.")
 
         print("[4/4] Esperando validación del vídeo y publicando...")
-        time.sleep(10)
+        time.sleep(12)
 
-        selector_boton = (
-            'button[data-e2e="post_video_button"], '
-            'button:has-text("Publier"), '
-            'button:has-text("Publicar"), '
-            'button:has-text("Post")'
-        )
+        selectores_publicar = [
+            'button[data-e2e="post_video_button"]',
+            'button:has-text("Publier")',
+            'button:has-text("Publicar")',
+            'button:has-text("Post")',
+        ]
 
-        boton_publicar = page.locator(selector_boton).last
-        try:
-            boton_publicar.wait_for(state="visible", timeout=60000)
-            for _ in range(30):
-                if boton_publicar.is_enabled():
+        boton_publicar = None
+        limite_btn = time.time() + 75
+        while time.time() < limite_btn:
+            for ctx in ([marco_activo, page] if marco_activo != page else [page]):
+                candidato = buscar_boton_visible(ctx, selectores_publicar)
+                if candidato and candidato.is_enabled():
+                    boton_publicar = candidato
                     break
-                time.sleep(2)
+            if boton_publicar:
+                break
+            time.sleep(2)
 
-            boton_publicar.click()
-            print("      Botón de publicación pulsado. Esperando confirmación...")
-            time.sleep(12)
-        except PlaywrightTimeoutError:
-            print("ERROR: El botón de publicar no estuvo disponible a tiempo.")
+        if not boton_publicar:
+            try:
+                page.screenshot(path="debug_tiktok.png", full_page=True)
+            except Exception:
+                pass
+            print("ERROR: El botón de publicar no estuvo habilitado a tiempo en TikTok.")
             browser.close()
             sys.exit(1)
 
-        try:
-            confirmar = page.locator(
-                'button:has-text("Publier maintenant"), '
-                'button:has-text("Publicar ahora"), '
-                'button:has-text("Post now")'
-            ).first
-            if confirmar.is_visible(timeout=4000):
+        boton_publicar.click()
+        print("      Botón de publicación pulsado. Esperando confirmación...")
+        time.sleep(10)
+
+        # Modal de confirmación ("Publier maintenant" / "Publicar ahora" / "Post now")
+        for ctx in ([marco_activo, page] if marco_activo != page else [page]):
+            confirmar = buscar_boton_visible(
+                ctx,
+                [
+                    'button:has-text("Publier maintenant")',
+                    'button:has-text("Publicar ahora")',
+                    'button:has-text("Post now")',
+                ],
+            )
+            if confirmar:
                 confirmar.click()
                 time.sleep(6)
-        except Exception:
-            pass
+                break
 
         print("ÉXITO: Vídeo enviado a TikTok correctamente.")
         browser.close()
