@@ -3,7 +3,20 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError
+
+
+def limpiar_enlace(url: str) -> str:
+    """Elimina redirecciones de Google Search si el enlace viene envuelto."""
+    url = (url or "").strip()
+    if "google.com/search" in url and "q=" in url:
+        parsed = urllib.parse.urlparse(url)
+        params = urllib.parse.parse_qs(parsed.query)
+        destino = params.get("q", [""])[0].strip()
+        if destino.startswith("http"):
+            return destino
+    return url
 
 
 def obtener_ruta_video() -> str:
@@ -36,8 +49,10 @@ def obtener_ruta_video() -> str:
 
 
 def construir_datos_pin(ruta_metadatos: str = "metadatos_redes.json") -> dict:
-    """Lee metadatos_redes.json (si existe) y prepara título, descripción, enlace y tablero."""
-    enlace_defecto = os.getenv("PINTEREST_LINK", "https://go.hotmart.com/S107833203M").strip()
+    """Lee metadatos_redes.json y prepara título, descripción, enlace y tablero."""
+    enlace_defecto = limpiar_enlace(
+        os.getenv("PINTEREST_LINK", "https://pay.hotmart.com/S107833203M?checkoutMode=10")
+    )
     tablero_defecto = os.getenv("PINTEREST_BOARD", "importación").strip()
 
     if not os.path.exists(ruta_metadatos):
@@ -84,7 +99,8 @@ def construir_datos_pin(ruta_metadatos: str = "metadatos_redes.json") -> dict:
     if not descripcion:
         descripcion = "Claves prácticas sobre importaciones, aduanas y logística internacional. #comercioexterior #logistica"
 
-    enlace = (bloque.get("enlace") or bloque.get("link") or enlace_defecto).strip()
+    enlace_bruto = bloque.get("enlace") or bloque.get("link") or enlace_defecto
+    enlace = limpiar_enlace(enlace_bruto)
     tablero = (bloque.get("tablero") or bloque.get("board") or tablero_defecto).strip()
 
     return {
@@ -147,6 +163,58 @@ def normalizar_cookies(raw_cookies_json: str) -> list[dict]:
     return cookies_limpias
 
 
+def buscar_elemento_visible(page, selectores: list[str]):
+    """Devuelve el primer elemento realmente visible que coincida con los selectores."""
+    for sel in selectores:
+        try:
+            for el in page.locator(sel).all():
+                if el.is_visible():
+                    return el
+        except Exception:
+            continue
+    return None
+
+
+def seleccionar_tablero(page, nombre_tablero: str) -> bool:
+    """Abre el desplegable de tableros de Pinterest y elige el tablero objetivo."""
+    selectores_dropdown = [
+        'button[data-test-id="board-dropdown-select-button"]',
+        'div[data-test-id="board-dropdown-select-button"]',
+        '[data-test-id="board-dropdown-select-button"]',
+        'button:has-text("Elige un tablero")',
+        'div[role="button"]:has-text("Elige un tablero")',
+        'button:has-text("Selecciona un tablero")',
+        'div[role="button"]:has-text("Selecciona un tablero")',
+        'button:has-text("Choose a board")',
+    ]
+
+    boton_dropdown = buscar_elemento_visible(page, selectores_dropdown)
+    if not boton_dropdown:
+        print("AVISO: No se encontró el botón desplegable de tableros.")
+        return False
+
+    boton_dropdown.click()
+    time.sleep(2.5)
+
+    selectores_opcion = [
+        f'div[data-test-id*="board-row"]:has-text("{nombre_tablero}")',
+        f'div[role="button"]:has-text("{nombre_tablero}")',
+        f'li:has-text("{nombre_tablero}")',
+        'div[data-test-id*="board-row"]',
+        'div[data-test-id="board-selection-item"]',
+    ]
+
+    opcion = buscar_elemento_visible(page, selectores_opcion)
+    if opcion:
+        opcion.click()
+        print(f"      Tablero seleccionado correctamente ({nombre_tablero}).")
+        time.sleep(1.5)
+        return True
+
+    print("AVISO: Se abrió el menú de tableros pero no se pudo marcar ninguno.")
+    return False
+
+
 def subir_video_pinterest(video_path: str, datos_pin: dict, cookies: list[dict]) -> None:
     """Abre la herramienta de creación de Pines de Pinterest con sesión iniciada y publica el vídeo."""
     print(f"[1/5] Iniciando navegador con sesión de Pinterest ({len(cookies)} cookies cargadas)...")
@@ -168,6 +236,9 @@ def subir_video_pinterest(video_path: str, datos_pin: dict, cookies: list[dict])
             ),
             viewport={"width": 1366, "height": 900},
             locale="es-ES",
+        )
+        context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
         )
         context.add_cookies(cookies)
         page = context.new_page()
@@ -195,7 +266,6 @@ def subir_video_pinterest(video_path: str, datos_pin: dict, cookies: list[dict])
             browser.close()
             sys.exit(1)
 
-        # Esperar a que Pinterest procese el vídeo y desbloquee los campos del formulario
         time.sleep(10)
 
         print("[4/5] Rellenando título, descripción, enlace y tablero...")
@@ -238,56 +308,37 @@ def subir_video_pinterest(video_path: str, datos_pin: dict, cookies: list[dict])
             except Exception:
                 print("AVISO: No se encontró campo de enlace.")
 
-        # Selección de tablero
-        try:
-            selector_tablero = page.locator(
-                'button[data-test-id="board-dropdown-select-button"], '
-                'button:has-text("Elige un tablero"), '
-                'button:has-text("Choose a board")'
-            ).first
-            if selector_tablero.is_visible(timeout=8000):
-                selector_tablero.click()
-                time.sleep(2)
+        seleccionar_tablero(page, datos_pin["tablero"])
 
-                opcion_objetivo = page.locator(
-                    f'div[data-test-id*="board-row"]:has-text("{datos_pin["tablero"]}"), '
-                    f'div[role="button"]:has-text("{datos_pin["tablero"]}")'
-                ).first
+        print("[5/5] Esperando procesamiento de vídeo y publicando Pin...")
+        selectores_publicar = [
+            'div[data-test-id="storyboard-creation-nav-done"] button',
+            'button[data-test-id="storyboard-creation-nav-done"]',
+            'button:has-text("Publicar")',
+            'button:has-text("Publish")',
+        ]
 
-                if opcion_objetivo.is_visible(timeout=4000):
-                    opcion_objetivo.click()
-                    print(f"      Tablero seleccionado: {datos_pin['tablero']}")
-                else:
-                    primer_tablero = page.locator('div[data-test-id*="board-row"]').first
-                    if primer_tablero.is_visible(timeout=4000):
-                        primer_tablero.click()
-                        print("      Primer tablero disponible seleccionado.")
-        except Exception as e:
-            print(f"AVISO: No se pudo seleccionar tablero automáticamente ({e}).")
+        boton_publicar = None
+        limite = time.time() + 90
+        while time.time() < limite:
+            candidato = buscar_elemento_visible(page, selectores_publicar)
+            if candidato and candidato.is_enabled():
+                boton_publicar = candidato
+                break
+            time.sleep(2.5)
 
-        print("[5/5] Publicando Pin de vídeo...")
-        time.sleep(5)
-
-        try:
-            boton_publicar = page.locator(
-                'div[data-test-id="storyboard-creation-nav-done"] button, '
-                'button:has-text("Publicar"), '
-                'button:has-text("Publish")'
-            ).last
-            boton_publicar.wait_for(state="visible", timeout=60000)
-
-            for _ in range(30):
-                if boton_publicar.is_enabled():
-                    break
-                time.sleep(2)
-
-            boton_publicar.click()
-            print("      Botón Publicar pulsado. Esperando confirmación de Pinterest...")
-            time.sleep(15)
-        except PlaywrightTimeoutError:
-            print("ERROR: El botón Publicar no estuvo disponible a tiempo en Pinterest.")
+        if not boton_publicar:
+            try:
+                page.screenshot(path="debug_pinterest.png", full_page=True)
+            except Exception:
+                pass
+            print("ERROR: El botón Publicar no estuvo visible/habilitado a tiempo en Pinterest.")
             browser.close()
             sys.exit(1)
+
+        boton_publicar.click()
+        print("      Botón Publicar pulsado. Esperando confirmación de Pinterest...")
+        time.sleep(15)
 
         print("ÉXITO: Vídeo enviado a Pinterest correctamente.")
         browser.close()
