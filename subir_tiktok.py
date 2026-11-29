@@ -39,14 +39,14 @@ def construir_caption(ruta_metadatos: str = "metadatos_redes.json") -> str:
     """Lee metadatos_redes.json y construye la descripción de TikTok."""
     if not os.path.exists(ruta_metadatos):
         print("AVISO: No se encontró metadatos_redes.json. Se usará texto por defecto.")
-        return "Nuevo vídeo disponible. #fyp #actualidad #noticias"
+        return "Claves sobre importación y logística internacional. #logistica #importacion #comercioexterior"
 
     try:
         with open(ruta_metadatos, "r", encoding="utf-8") as f:
             datos = json.load(f)
     except Exception as e:
         print(f"AVISO: Error leyendo {ruta_metadatos} ({e}). Se usará texto por defecto.")
-        return "Nuevo vídeo disponible. #fyp #actualidad #noticias"
+        return "Claves sobre importación y logística internacional. #logistica #importacion #comercioexterior"
 
     bloque = datos.get("tiktok") if isinstance(datos.get("tiktok"), dict) else datos
 
@@ -73,7 +73,7 @@ def construir_caption(ruta_metadatos: str = "metadatos_redes.json") -> str:
         hashtags = str(hashtags).strip()
 
         partes = [p for p in [titulo, descripcion, hashtags] if p]
-        texto = " ".join(partes) if partes else "Nuevo vídeo disponible. #fyp"
+        texto = " ".join(partes) if partes else "Nuevo vídeo CIFDEF. #logistica #importacion"
 
     return texto[:2200]
 
@@ -90,6 +90,14 @@ def normalizar_cookies(raw_cookies_json: str) -> list[dict]:
         print("ERROR: TIKTOK_COOKIES está vacío o no es una lista de cookies.")
         sys.exit(1)
 
+    nombres_presentes = {str(c.get("name", "")) for c in cookies_crudas}
+    if not ({"sessionid", "sid_tt", "sessionid_ss"} & nombres_presentes):
+        print(
+            "ERROR: Las cookies de TIKTOK_COOKIES no tienen sesión iniciada (falta 'sessionid'). "
+            "Inicia sesión con @cifdeflogistics en https://www.tiktok.com/tiktokstudio/upload y vuelve a exportar."
+        )
+        sys.exit(1)
+
     mapa_samesite = {
         "no_restriction": "None",
         "none": "None",
@@ -101,9 +109,12 @@ def normalizar_cookies(raw_cookies_json: str) -> list[dict]:
     for c in cookies_crudas:
         nombre = c.get("name")
         valor = c.get("value")
-        dominio = c.get("domain", ".tiktok.com")
+        dominio = str(c.get("domain") or ".tiktok.com")
         if not nombre or valor is None:
             continue
+
+        if c.get("hostOnly") is True and dominio.startswith("."):
+            dominio = dominio.lstrip(".")
 
         samesite_raw = str(c.get("sameSite") or "Lax").lower()
         samesite = mapa_samesite.get(samesite_raw, "Lax")
@@ -132,7 +143,7 @@ def normalizar_cookies(raw_cookies_json: str) -> list[dict]:
 
 def cerrar_banners_cookies(page) -> None:
     """Cierra avisos de cookies si aparecen bloqueando la vista."""
-    for texto in ("Tout accepter", "Accept all", "Aceptar todo"):
+    for texto in ("Aceptar todo", "Tout accepter", "Accept all", "Permitir todas"):
         try:
             btn = page.locator(f'button:has-text("{texto}")').first
             if btn.is_visible(timeout=1500):
@@ -171,9 +182,23 @@ def buscar_boton_visible(contexto, selectores: list[str]):
     return None
 
 
+STEALTH_SCRIPT = """
+Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+window.chrome = { runtime: {}, loadTimes: function(){}, csi: function(){}, app: {} };
+Object.defineProperty(navigator, 'languages', { get: () => ['es-ES', 'es', 'en-US', 'en'] });
+Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+const getParameter = WebGLRenderingContext.prototype.getParameter;
+WebGLRenderingContext.prototype.getParameter = function(parameter) {
+    if (parameter === 37445) return 'Intel Inc.';
+    if (parameter === 37446) return 'Intel Iris OpenGL Engine';
+    return getParameter.apply(this, arguments);
+};
+"""
+
+
 def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> None:
-    """Abre TikTok con las cookies de sesión y publica el vídeo en TikTok Studio."""
-    print(f"[1/4] Iniciando navegador con sesión de TikTok ({len(cookies)} cookies cargadas)...")
+    """Abre TikTok Studio con las cookies de sesión y publica el vídeo."""
+    print(f"[1/4] Iniciando navegador con sesión de TikTok ({len(cookies)} cookies válidas)...")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(
@@ -182,38 +207,39 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
+                "--disable-infobars",
+                "--window-size=1366,900",
             ],
         )
         context = browser.new_context(
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
+                "Chrome/134.0.0.0 Safari/537.36"
             ),
             viewport={"width": 1366, "height": 900},
-            locale="fr-FR",
+            locale="es-ES",
+            timezone_id="Europe/Madrid",
         )
-        context.add_init_script(
-            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
-        )
+        context.add_init_script(STEALTH_SCRIPT)
         context.add_cookies(cookies)
         page = context.new_page()
 
-        print("[2/4] Validando sesión en TikTok y abriendo TikTok Studio...")
-        page.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=60000)
-        time.sleep(5)
-        cerrar_banners_cookies(page)
-
+        print("[2/4] Abriendo TikTok Studio...")
         page.goto(
             "https://www.tiktok.com/tiktokstudio/upload?from=webapp",
             wait_until="domcontentloaded",
             timeout=60000,
         )
-        time.sleep(6)
+        time.sleep(7)
         cerrar_banners_cookies(page)
+        print(f"      URL actual: {page.url}")
 
         if "/login" in page.url:
-            print("ERROR: TikTok redirigió al login. Exporta TIKTOK_COOKIES desde el perfil de navegador de @cifdeflogistics.")
+            print(
+                "ERROR: TikTok redirigió al login. Exporta TIKTOK_COOKIES estando dentro de "
+                "https://www.tiktok.com/tiktokstudio/upload con @cifdeflogistics iniciado."
+            )
             browser.close()
             sys.exit(1)
 
@@ -232,11 +258,7 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
             input_file, marco_activo = localizar_input_archivo(page, timeout_seg=25)
 
         if not input_file:
-            try:
-                page.screenshot(path="debug_tiktok.png", full_page=True)
-            except Exception:
-                pass
-            print(f"ERROR: No se encontró el selector de subida en TikTok Studio (URL actual: {page.url}).")
+            print(f"ERROR: No se encontró el selector de subida en TikTok Studio (URL: {page.url}).")
             browser.close()
             sys.exit(1)
 
@@ -268,8 +290,8 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
 
         selectores_publicar = [
             'button[data-e2e="post_video_button"]',
-            'button:has-text("Publier")',
             'button:has-text("Publicar")',
+            'button:has-text("Publier")',
             'button:has-text("Post")',
         ]
 
@@ -286,10 +308,6 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
             time.sleep(2)
 
         if not boton_publicar:
-            try:
-                page.screenshot(path="debug_tiktok.png", full_page=True)
-            except Exception:
-                pass
             print("ERROR: El botón de publicar no estuvo habilitado a tiempo en TikTok.")
             browser.close()
             sys.exit(1)
@@ -302,8 +320,8 @@ def subir_video_tiktok(video_path: str, caption: str, cookies: list[dict]) -> No
             confirmar = buscar_boton_visible(
                 ctx,
                 [
-                    'button:has-text("Publier maintenant")',
                     'button:has-text("Publicar ahora")',
+                    'button:has-text("Publier maintenant")',
                     'button:has-text("Post now")',
                 ],
             )
