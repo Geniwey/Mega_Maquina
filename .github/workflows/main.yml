@@ -4,20 +4,29 @@ on:
   workflow_dispatch:
     inputs:
       solo_tiktok:
-        description: 'Subir SOLO a TikTok (modo prueba sin tocar las otras 4 redes)'
+        description: 'Subir SOLO a TikTok (desactivado = publicar en TODAS las redes)'
         required: true
         type: boolean
-        default: true
+        default: false
   schedule:
-    # Modo calentamiento (2 semanas): Lunes, Miércoles y Viernes a las 18:00 hora España (17:00 UTC)
+    # Bloque Tarde (Lunes, Miércoles y Viernes 18:00 España = 17:00 UTC): Short + TikTok + IG (Reel/Post) + LinkedIn PDF + 2 Pines
     - cron: '0 17 * * 1,3,5'
+    # Bloque Mañana B2B (Martes y Jueves 09:30 España = 08:30 UTC): LinkedIn Vídeo + Pin 3 SEO (sin gastar cuota de TikTok)
+    - cron: '30 8 * * 2,4'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mega-maquina-cifdef
+  cancel-in-progress: false
 
 jobs:
   arrancar_cerebro:
     runs-on: ubuntu-latest
 
     steps:
-      - name: 📥 Extraer archivos
+      - name: 📥 Extraer archivos e historial anti-duplicados
         uses: actions/checkout@v4
 
       - name: ⚙️ Preparar ordenador virtual
@@ -32,15 +41,27 @@ jobs:
           pip install pandas groq requests edge-tts moviepy==1.0.3 pillow numpy google-api-python-client google-auth-oauthlib playwright
           playwright install chromium --with-deps
 
-      - name: 🚀 Ejecutar Agencia 360 (Generar Arsenal)
+      - name: 🚀 Ejecutar Agencia 360 (Generar Arsenal Único)
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
           python main.py
 
-      - name: 📺 1/5 - Publicar Short en YouTube
-        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
+      - name: 💾 Guardar historial de vídeos/fotos usados (Anti-repetición)
+        run: |
+          if [ -f historial_usados.json ]; then
+            git config user.name "CIFDEF Bot"
+            git config user.email "bot@cifdef.local"
+            git add historial_usados.json
+            git diff --staged --quiet || git commit -m "chore: actualizar historial anti-duplicados [skip ci]"
+            git push
+          fi
+
+      - name: 📺 1/5 - Publicar Short en YouTube (L/X/V + Manual)
+        if: |
+          (github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok) &&
+          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5')
         continue-on-error: true
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
@@ -49,25 +70,30 @@ jobs:
         run: |
           python subir_youtube.py
 
-      - name: 📸 2/5 - Publicar Reel en Instagram
-        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
+      - name: 📸 2/5 - Publicar en Instagram (L/V Reel, X Post Estático)
+        if: |
+          (github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok) &&
+          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5')
         continue-on-error: true
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_MODE: 'auto'
         run: |
           python subir_instagram.py
 
-      - name: 💼 3/5 - Publicar Vídeo en LinkedIn
+      - name: 💼 3/5 - Publicar en LinkedIn (L/X/V Carrusel PDF, M/J Vídeo B2B)
         if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
         continue-on-error: true
         env:
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
+          LINKEDIN_MODE: 'auto'
         run: |
           python subir_linkedin.py
 
-      - name: 🎵 4/5 - Publicar Vídeo en TikTok
+      - name: 🎵 4/5 - Publicar Vídeo en TikTok (L/X/V + Manual - 12/13 mes)
+        if: github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5'
         continue-on-error: true
         env:
           MUT_API_KEY: ${{ secrets.MUT_API_KEY }}
@@ -75,7 +101,7 @@ jobs:
         run: |
           python subir_tiktok.py
 
-      - name: 📌 5/5 - Publicar Pin en Pinterest
+      - name: 📌 5/5 - Publicar Pines JPG en Pinterest (L/X/V Pines 1-2, M/J Pin 3)
         if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
         continue-on-error: true
         env:
