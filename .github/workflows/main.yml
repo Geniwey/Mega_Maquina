@@ -2,6 +2,12 @@ name: El Motor de la Mega Maquina
 
 on:
   workflow_dispatch:
+    inputs:
+      solo_tiktok:
+        description: 'Subir SOLO a TikTok (modo prueba sin tocar las otras 4 redes)'
+        required: true
+        type: boolean
+        default: true
   schedule:
     # Modo calentamiento (2 semanas): Lunes, Miércoles y Viernes a las 18:00 hora España (17:00 UTC)
     - cron: '0 17 * * 1,3,5'
@@ -34,6 +40,7 @@ jobs:
           python main.py
 
       - name: 📺 1/5 - Publicar Short en YouTube
+        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
         continue-on-error: true
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
@@ -43,6 +50,7 @@ jobs:
           python subir_youtube.py
 
       - name: 📸 2/5 - Publicar Reel en Instagram
+        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
         continue-on-error: true
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
@@ -52,6 +60,7 @@ jobs:
           python subir_instagram.py
 
       - name: 💼 3/5 - Publicar Vídeo en LinkedIn
+        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
         continue-on-error: true
         env:
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
@@ -67,6 +76,7 @@ jobs:
           python subir_tiktok.py
 
       - name: 📌 5/5 - Publicar Pin en Pinterest
+        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
         continue-on-error: true
         env:
           PINTEREST_COOKIES: ${{ secrets.PINTEREST_COOKIES }}
