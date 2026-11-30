@@ -1,78 +1,27 @@
 import asyncio
-import io
+import datetime
 import json
 import logging
 import os
 import random
 import re
 import sys
-import time
-import unicodedata
 import edge_tts
-from groq import Groq
 import numpy as np
-import pandas as pd
 import requests
+from PIL import Image, ImageDraw, ImageFont
 
-import PIL.Image
+# Compatibilidad MoviePy 1.0.3 con Pillow moderno
+if not hasattr(Image, "ANTIALIAS"):
+    Image.ANTIALIAS = Image.Resampling.LANCZOS
 
-if not hasattr(PIL.Image, "ANTIALIAS"):
-  try:
-    PIL.Image.ANTIALIAS = PIL.Image.Resampling.LANCZOS
-  except AttributeError:
-    PIL.Image.ANTIALIAS = PIL.Image.LANCZOS
-
-from PIL import Image, ImageDraw, ImageFont, ImageEnhance
 from moviepy.editor import (
-    VideoFileClip,
     AudioFileClip,
-    ImageClip,
-    ColorClip,
-    VideoClip,
     CompositeVideoClip,
-    CompositeAudioClip,
+    ImageClip,
+    VideoFileClip,
     concatenate_videoclips,
 )
-
-# ---------------------------------------------------------------------------
-# CONFIGURACIÓN OMNICANAL
-# ---------------------------------------------------------------------------
-SHEET_ID = "10gJJCIlPzCHYEfPYPKgT3-xjUtghbIaYpdR87Da4JPQ"
-CSV_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/export?format=csv"
-COLUMNAS_REQUERIDAS = [
-    "NOMBRE_PRODUCTO",
-    "PROBLEMAS_QUE_RESUELVE",
-    "PALABRA_CLAVE_MANYCHAT",
-    "ENLACE_HOTMART",
-]
-
-CARPETA_PINES = "pines"
-SEGUNDOS_POR_PLANO = 2.5
-NUM_FONDOS = 4
-
-MAX_REINTENTOS = 3
-ESPERA_BASE_SEG = 5
-TIMEOUT_CSV_SEG = 30
-TIMEOUT_GROQ_SEG = 90
-
-CLAVES_JSON_ESPERADAS = [
-    "video_script",
-    "hook_text",
-    "tiktok_caption",
-    "ig_reel_caption",
-    "ig_post_image_text",
-    "youtube_seo",
-    "pinterest_pins",
-    "linkedin_story",
-    "linkedin_pdf_slides",
-]
-
-FUENTES = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    "DejaVuSans-Bold.ttf",
-]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -80,603 +29,527 @@ logging.basicConfig(
     stream=sys.stdout,
 )
 log = logging.getLogger("agencia_360")
-logging.getLogger("httpx").setLevel(logging.WARNING)
 
+ENLACE_HOTMART = "https://pay.hotmart.com/S107833203M?checkoutMode=10"
+ARCHIVO_HISTORIAL = "historial_usados.json"
 
-class ErrorFatal(Exception):
-  pass
-
-
-# ---------------------------------------------------------------------------
-# 1. UTILIDADES Y LECTURA
-# ---------------------------------------------------------------------------
-def limpiar_texto(valor) -> str:
-  s = "".join(
-      ch for ch in str(valor) if unicodedata.category(ch) not in ("Cf", "Cc")
-  )
-  return s.replace("\u00a0", " ").strip()
-
-
-def descargar_csv(url: str) -> pd.DataFrame:
-  for i in range(3):
-    try:
-      resp = requests.get(url, timeout=30)
-      resp.raise_for_status()
-      df = pd.read_csv(
-          io.StringIO(resp.content.decode("utf-8")), sep=None, engine="python"
-      )
-      df.columns = [limpiar_texto(c) for c in df.columns]
-      df = df[COLUMNAS_REQUERIDAS].dropna().copy()
-      for col in COLUMNAS_REQUERIDAS:
-        df[col] = df[col].map(limpiar_texto)
-      return df[(df[COLUMNAS_REQUERIDAS] != "").all(axis=1)]
-    except Exception as e:
-      log.warning(f"⚠️ Error leyendo CSV: {e}")
-      time.sleep(5)
-  raise ErrorFatal("Fallo crítico leyendo CSV.")
-
-
-# ---------------------------------------------------------------------------
-# 2. IA: RADAR DE MODELOS BLINDADO
-# ---------------------------------------------------------------------------
-EXCLUIR_EN_NOMBRE = (
-    "whisper",
-    "guard",
-    "safeguard",
-    "vision",
-    "llava",
-    "orpheus",
-    "tts",
-    "playai",
-    "embed",
-    "distil-whisper",
-)
-PREFERENCIAS = [
-    "openai/gpt-oss-20b",
-    "openai/gpt-oss-120b",
-    "llama-3.3-70b-versatile",
-    "qwen/qwen3",
-    "llama-3.1-70b-versatile",
-    "mixtral",
-    "gemma",
+BANCO_TEMAS = [
+    "Por qué comprar en Incoterm CIF desde China puede duplicarte el coste en el puerto de destino",
+    "Cómo evitar los recargos de Demurrage y Detention cuando tu contenedor llega a puerto",
+    "Los 4 errores en la factura comercial y Packing List que paralizan tu mercancía en aduanas",
+    "FOB vs CIF: la trampa de los fletes baratos desde Asia que muchos importadores desconocen",
+    "Qué es el despacho aduanero y cómo calcular aranceles e IVA de importación antes de pagar",
+    "Certificados CE y homologación europea: cómo evitar que aduanas destruya o devuelva tu carga",
+    "Cómo verificar si un proveedor de Alibaba es fabricante real o un intermediario con sobreprecio",
+    "Carta de crédito vs transferencia bancaria: cómo blindar tus pagos internacionales",
+    "Contenedor completo FCL vs grupaje marítimo LCL: cuándo te sale más rentable cada uno",
+    "El código TARIC y la partida arancelaria: cómo clasificar bien tu producto para no pagar de más",
+    "Seguro de transporte internacional ICC A vs ICC C: qué cubre realmente si se moja tu carga",
+    "Inspección pre-embarque en fábrica: el paso barato que evita recibir mercancía defectuosa",
+    "Qué pasa si tu proveedor chino declara un valor más bajo en factura para ahorrar impuestos",
+    "Transporte aéreo vs marítimo vs tren China-Europa: tiempos reales y costes ocultos",
+    "Cómo negociar plazos de producción y penalizaciones por retraso con proveedores asiáticos",
+    "El Bill of Lading (B/L): diferencias entre Telex Release, Original y Sea Waybill",
+    "Costes portuarios en destino: THC, T3, vaciado y entrega que nadie incluye en el presupuesto",
+    "Cómo importar muestras desde China sin que se queden bloqueadas en aduanas por courier",
+    "El papel del representante aduanero y qué documentación debes enviarle antes de que zarpe el barco",
+    "Incoterms EXW vs FCA: por qué comprar Ex Works en China te deja sin control en origen",
+    "Control sanitario, SOIVRE y farmacia en aduanas: productos que requieren inspección previa",
+    "Cómo calcular el margen real de un producto importado incluyendo logística, aduanas y mermas",
+    "Qué hacer si la naviera cambia de puerto o retrasa el transbordo de tu mercancía",
+    "Errores críticos en el etiquetado de origen Made in China exigido por la aduana europea",
 ]
 
 
-def obtener_modelos_candidatos(client: Groq) -> list:
-  log.info("📡 Escaneando modelos disponibles en Groq...")
-  try:
-    activos = [m.id for m in client.models.list().data]
-  except Exception as e:
-    raise ErrorFatal(f"Fallo en el radar: {e}")
+def cargar_fuente(tamano: int, negrita: bool = True):
+    rutas = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "C:/Windows/Fonts/arialbd.ttf",
+        ]
+        if negrita
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "C:/Windows/Fonts/arial.ttf",
+        ]
+    )
+    for ruta in rutas:
+        if os.path.exists(ruta):
+            return ImageFont.truetype(ruta, tamano)
+    return ImageFont.load_default()
 
-  texto = [
-      m for m in activos if not any(x in m.lower() for x in EXCLUIR_EN_NOMBRE)
+
+def cargar_historial() -> dict:
+    if os.path.exists(ARCHIVO_HISTORIAL):
+        try:
+            with open(ARCHIVO_HISTORIAL, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return {
+                    "pexels_video_ids": list(data.get("pexels_video_ids", [])),
+                    "pexels_photo_ids": list(data.get("pexels_photo_ids", [])),
+                    "temas_usados": list(data.get("temas_usados", [])),
+                }
+        except Exception:
+            pass
+    return {"pexels_video_ids": [], "pexels_photo_ids": [], "temas_usados": []}
+
+
+def guardar_historial(historial: dict) -> None:
+    historial["pexels_video_ids"] = historial["pexels_video_ids"][-600:]
+    historial["pexels_photo_ids"] = historial["pexels_photo_ids"][-600:]
+    historial["temas_usados"] = historial["temas_usados"][-150:]
+    with open(ARCHIVO_HISTORIAL, "w", encoding="utf-8") as f:
+        json.dump(historial, f, ensure_ascii=False, indent=2)
+
+
+def seleccionar_tema_nuevo(historial: dict) -> str:
+    usados = set(historial.get("temas_usados", []))
+    disponibles = [t for t in BANCO_TEMAS if t not in usados]
+    if not disponibles:
+        historial["temas_usados"] = []
+        disponibles = BANCO_TEMAS[:]
+    tema = random.choice(disponibles)
+    historial["temas_usados"].append(tema)
+    return tema
+
+
+def obtener_modelo_groq(api_key: str) -> str:
+    log.info("📡 Escaneando modelos disponibles en Groq...")
+    headers = {"Authorization": f"Bearer {api_key}"}
+    preferidos = [
+        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-20b",
+        "llama-3.1-70b-versatile",
+        "llama-3.1-8b-instant",
+    ]
+    try:
+        resp = requests.get("https://api.groq.com/openai/v1/models", headers=headers, timeout=20)
+        if resp.status_code == 200:
+            modelos = [m["id"] for m in resp.json().get("data", []) if "whisper" not in m["id"].lower()]
+            for pref in preferidos:
+                if pref in modelos:
+                    return pref
+            if modelos:
+                return modelos[0]
+    except Exception as e:
+        log.warning(f"⚠️ No se pudo listar modelos Groq ({e}), usando modelo por defecto.")
+    return "llama-3.3-70b-versatile"
+
+
+def generar_contenido_ia(api_key: str, tema: str) -> dict:
+    modelo = obtener_modelo_groq(api_key)
+    log.info(f"🧠 Generando guion y copies nativos con {modelo}...")
+
+    prompt = f"""
+Eres el director de estrategia y contenidos de CIFDEF, marca referente en comercio exterior, aduanas e importaciones desde Asia a España/Europa.
+Tema obligatorio de hoy: "{tema}"
+Enlace del producto (Guía Práctica de Importación y Aduanas CIFDEF - 17€): {ENLACE_HOTMART}
+
+Devuelve ÚNICAMENTE un JSON válido (sin markdown ni texto extra) con esta estructura exacta:
+{{
+  "titulo": "Título directo y potente (máx 65 caracteres)",
+  "descripcion": "Resumen práctico de 2 líneas",
+  "enlace_hotmart": "{ENLACE_HOTMART}",
+  "escenas": [
+    {{
+      "narration": "Frase hablada de impacto inicial (12-16 palabras)",
+      "subtitle": "TEXTO CORTO EN PANTALLA (MAX 6 PALABRAS)",
+      "pexels_query": "search query in english for vertical logistics video 1"
+    }},
+    {{
+      "narration": "Frase explicando el problema o coste oculto (14-18 palabras)",
+      "subtitle": "EL COSTE OCULTO EN ADUANAS",
+      "pexels_query": "different search query in english for port customs 2"
+    }},
+    {{
+      "narration": "Frase con el dato o error técnico clave (14-18 palabras)",
+      "subtitle": "ERROR CRÍTICO EN DOCUMENTACIÓN",
+      "pexels_query": "different search query in english for warehouse inspection 3"
+    }},
+    {{
+      "narration": "Frase con la solución práctica que protege tu margen (14-18 palabras)",
+      "subtitle": "CÓMO BLINDAR TU OPERACIÓN",
+      "pexels_query": "different search query in english for container crane freight 4"
+    }},
+    {{
+      "narration": "Llamada a la acción directa invitando a comentar ADUANA o ver la guía completa (12-16 palabras)",
+      "subtitle": "COMENTA ADUANA PARA LA GUÍA",
+      "pexels_query": "different search query in english for cargo plane or train logistics 5"
+    }}
+  ],
+  "pexels_photo_queries": [
+    "container ship ocean aerial",
+    "customs warehouse boxes logistics",
+    "freight port cranes sunset",
+    "international trade business desk"
+  ],
+  "youtube_seo": {{
+    "title": "Título SEO atractivo con #Shorts (máx 85 caracteres)",
+    "description": "Descripción SEO de 3 párrafos cortos con palabras clave de importación, aduanas y comercio exterior + enlace {ENLACE_HOTMART}"
+  }},
+  "tiktok_caption": "Gancho corto con 2 hashtags (ESTRICTAMENTE MENOS DE 82 CARACTERES)",
+  "ig_reel_caption": "Copy directo y magnético para Reel de Instagram con 3 bullets rápidos y CTA: Comenta ADUANA y te paso la guía completa por privado. + 5 hashtags",
+  "ig_post": {{
+    "titular": "TITULAR CORTO EN MAYÚSCULAS (MAX 7 PALABRAS)",
+    "subtitulo": "Frase explicativa breve (máx 12 palabras)",
+    "puntos": [
+      "1. Primer punto accionable claro (máx 11 palabras)",
+      "2. Segundo punto accionable claro (máx 11 palabras)",
+      "3. Tercer punto accionable claro (máx 11 palabras)"
+    ],
+    "caption": "Copy educativo largo para guardar en Instagram Feed con ejemplo práctico y CTA a comentar ADUANA + hashtags"
+  }},
+  "linkedin_carrusel": {{
+    "portada_titulo": "TÍTULO B2B DE ALTO IMPACTO (MAX 8 PALABRAS)",
+    "portada_subtitulo": "Subtítulo profesional para importadores y empresas",
+    "slides": [
+      {{
+        "titulo": "01. EL PROBLEMA REAL",
+        "texto": "Explicación clara y directa de 25-35 palabras sobre el fallo habitual en la operativa."
+      }},
+      {{
+        "titulo": "02. IMPACTO EN TU MARGEN",
+        "texto": "Explicación clara y directa de 25-35 palabras sobre sobrecostes, retrasos o retenciones."
+      }},
+      {{
+        "titulo": "03. PROTOCOLO DE CONTROL",
+        "texto": "Explicación clara y directa de 25-35 palabras sobre cómo resolverlo antes del embarque."
+      }}
+    ]
+  }},
+  "linkedin_story": "Post narrativo B2B en primera persona para LinkedIn (4 párrafos cortos, tono profesional de consultor de comercio exterior, caso real de operativa portuaria/aduanera, cierre con reflexión y enlace {ENLACE_HOTMART})",
+  "pinterest_pins": [
+    {{
+      "title": "Título SEO Pinterest Pin 1 (máx 85 caracteres)",
+      "description": "Descripción rica en palabras clave sobre importación, aduanas y logística internacional para posicionar en búsquedas.",
+      "overlay_titulo": "EVITA SOBRESCOSTES EN ADUANAS",
+      "overlay_sub": "Guía práctica de importación paso a paso"
+    }},
+    {{
+      "title": "Título SEO Pinterest Pin 2 (máx 85 caracteres)",
+      "description": "Descripción práctica sobre Incoterms, contenedores y control de costes en compras internacionales.",
+      "overlay_titulo": "IMPORTA SIN BLOQUEOS NI MULTAS",
+      "overlay_sub": "Checklist profesional de comercio exterior"
+    }},
+    {{
+      "title": "Título SEO Pinterest Pin 3 (máx 85 caracteres)",
+      "description": "Consejos clave para negociar con proveedores y calcular impuestos de aduana sin sorpresas.",
+      "overlay_titulo": "DOMINA TUS IMPORTACIONES",
+      "overlay_sub": "Manual operativo CIFDEF"
+    }}
   ]
-  if not texto:
-    raise ErrorFatal("Groq no devuelve modelos de texto.")
-
-  ordenados = []
-  for pref in PREFERENCIAS:
-    for m in texto:
-      if pref in m.lower() and m not in ordenados:
-        ordenados.append(m)
-  return ordenados + [m for m in texto if m not in ordenados]
-
-
-def extraer_json(texto: str) -> dict:
-  t = re.sub(r"<think>.*?</think>", "", texto, flags=re.DOTALL).strip()
-  t = re.sub(r"^```(?:json)?|```$", "", t, flags=re.MULTILINE).strip()
-  try:
-    return json.loads(t)
-  except json.JSONDecodeError:
-    ini, fin = t.find("{"), t.rfind("}")
-    if ini == -1 or fin == -1:
-      raise ValueError("Sin JSON válido.")
-    return json.loads(t[ini : fin + 1])
-
-
-def generar_contenido(client: Groq, prompt: str):
-  modelos = obtener_modelos_candidatos(client)
-  for modelo in modelos:
-    modo_minimo = False
-    for intento in range(1, 3):
-      try:
-        log.info(f"🧠 Generando con {modelo}...")
-        kwargs = dict(
-            messages=[
-                {"role": "system", "content": "Responde SOLO JSON válido."},
+}}
+"""
+    resp = requests.post(
+        "https://api.groq.com/openai/v1/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": modelo,
+            "messages": [
+                {"role": "system", "content": "Responde exclusivamente con JSON válido sin bloques de código markdown."},
                 {"role": "user", "content": prompt},
             ],
-            model=modelo,
-            temperature=0.7,
-        )
-        if not modo_minimo:
-          kwargs["response_format"] = {"type": "json_object"}
-          kwargs["max_completion_tokens"] = 6000
-
-        resp = client.chat.completions.create(**kwargs)
-        datos = extraer_json(resp.choices[0].message.content or "")
-        for k in CLAVES_JSON_ESPERADAS:
-          if k not in datos:
-            raise ValueError(f"Falta clave: {k}")
-        return datos
-      except Exception as e:
-        msg = str(e).lower()
-        if ("400" in msg or "json" in msg or "format" in msg) and not modo_minimo:
-          modo_minimo = True
-          continue
-        time.sleep(3)
-  raise ErrorFatal("Colapso de la IA.")
-
-
-# ---------------------------------------------------------------------------
-# 3. UTILIDADES PILLOW
-# ---------------------------------------------------------------------------
-def cargar_fuente(tam: int):
-  for ruta in FUENTES:
-    try:
-      return ImageFont.truetype(ruta, tam)
-    except Exception:
-      continue
-  return ImageFont.load_default()
-
-
-def ajustar_lineas(draw, texto: str, fuente, ancho_max: int) -> list:
-  lineas, actual = [], ""
-  for p in str(texto).split():
-    prueba = f"{actual} {p}".strip()
-    if draw.textlength(prueba, font=fuente) <= ancho_max or not actual:
-      actual = prueba
-    else:
-      lineas.append(actual)
-      actual = p
-  if actual:
-    lineas.append(actual)
-  return lineas or [""]
-
-
-def render_texto_rgba(
-    texto,
-    ancho,
-    tam,
-    color=(255, 255, 255, 255),
-    stroke=0,
-    fondo=None,
-    pad=30,
-    radio=40,
-):
-  fuente = cargar_fuente(tam)
-  tmp = ImageDraw.Draw(Image.new("RGBA", (ancho, 10)))
-  lineas = ajustar_lineas(tmp, texto, fuente, ancho - 2 * pad - 2 * stroke)
-  alto_linea = int(tam * 1.22)
-  alto = len(lineas) * alto_linea + 2 * pad
-  img = Image.new("RGBA", (ancho, alto), (0, 0, 0, 0))
-  d = ImageDraw.Draw(img)
-  if fondo:
-    d.rounded_rectangle([0, 0, ancho - 1, alto - 1], radius=radio, fill=fondo)
-  y = pad
-  for linea in lineas:
-    w = d.textlength(linea, font=fuente)
-    d.text(
-        ((ancho - w) / 2 + 4, y + 4), linea, font=fuente, fill=(0, 0, 0, 220)
-    )
-    d.text(
-        ((ancho - w) / 2, y),
-        linea,
-        font=fuente,
-        fill=color,
-        stroke_width=stroke,
-        stroke_fill=(0, 0, 0, 255),
-    )
-    y += alto_linea
-  return np.array(img)
-
-
-# ---------------------------------------------------------------------------
-# 4. GENERADORES VISUALES (PINES, IG POST, PDF LINKEDIN)
-# ---------------------------------------------------------------------------
-def generar_pines(contenido: dict):
-  os.makedirs(CARPETA_PINES, exist_ok=True)
-  pines = contenido.get("pinterest_pins", [])
-  if isinstance(pines, dict):
-    pines = list(pines.values())
-  if not isinstance(pines, list):
-    pines = []
-
-  for i, p in enumerate(pines[:3]):
-    if isinstance(p, str):
-      p = {"title": p}
-    try:
-      r = requests.get(
-          "https://api.pexels.com/v1/search?query=logistics"
-          " container&orientation=portrait&per_page=5",
-          headers={"Authorization": os.environ.get("PEXELS_API_KEY")},
-          timeout=15,
-      )
-      fotos = r.json().get("photos", [])
-      url = random.choice(fotos)["src"]["large2x"] if fotos else None
-      img = (
-          Image.open(io.BytesIO(requests.get(url, stream=True).content))
-          .convert("RGB")
-          .resize((1080, 1920), Image.ANTIALIAS)
-          if url
-          else Image.new("RGB", (1080, 1920), (20, 30, 60))
-      )
-    except Exception:
-      img = Image.new("RGB", (1080, 1920), (20, 30, 60))
-
-    img = ImageEnhance.Brightness(img).enhance(0.4)
-    draw = ImageDraw.Draw(img)
-
-    titulo = str(
-        p.get("title", p.get("text_on_image", "IMPORTACIÓN"))
-    ).upper()
-    fuente = cargar_fuente(80)
-    lineas = ajustar_lineas(draw, titulo, fuente, 900)
-    y = 700 - (len(lineas) * 50)
-    for linea in lineas:
-      w = draw.textlength(linea, font=fuente)
-      draw.text(
-          ((1080 - w) / 2, y),
-          linea,
-          font=fuente,
-          fill=(255, 255, 255),
-          stroke_width=3,
-          stroke_fill=(0, 0, 0),
-      )
-      y += 100
-
-    draw.rectangle([440, y + 40, 640, y + 50], fill=(255, 196, 0))
-    img.save(os.path.join(CARPETA_PINES, f"pin_{i+1}.jpg"), quality=90)
-    log.info(f"📌 Pin {i+1} generado con foto real.")
-
-
-def generar_post_ig(contenido: dict):
-  try:
-    r = requests.get(
-        "https://api.pexels.com/v1/search?query=logistics"
-        " container&orientation=square&per_page=5",
-        headers={"Authorization": os.environ.get("PEXELS_API_KEY")},
-        timeout=15,
-    )
-    fotos = r.json().get("photos", [])
-    url = random.choice(fotos)["src"]["large2x"] if fotos else None
-    img = (
-        Image.open(io.BytesIO(requests.get(url, stream=True).content))
-        .convert("RGB")
-        .resize((1080, 1080), Image.ANTIALIAS)
-        if url
-        else Image.new("RGB", (1080, 1080), (15, 23, 42))
-    )
-  except Exception:
-    img = Image.new("RGB", (1080, 1080), (15, 23, 42))
-
-  img = ImageEnhance.Brightness(img).enhance(0.35)
-  draw = ImageDraw.Draw(img)
-  texto_ig = str(contenido.get("ig_post_image_text", "TIP LOGÍSTICO")).upper()
-  fuente = cargar_fuente(75)
-  lineas = ajustar_lineas(draw, texto_ig, fuente, 900)
-  y = 540 - (len(lineas) * 45)
-  for linea in lineas:
-    w = draw.textlength(linea, font=fuente)
-    draw.text(
-        ((1080 - w) / 2, y),
-        linea,
-        font=fuente,
-        fill=(255, 255, 255),
-        stroke_width=3,
-        stroke_fill=(0, 0, 0),
-    )
-    y += 90
-  img.save("ig_post_estatico.jpg", quality=95)
-  log.info("📷 Post estático IG generado.")
-
-
-def generar_pdf_linkedin(contenido: dict):
-  diapositivas = contenido.get(
-      "linkedin_pdf_slides", ["Slide 1", "Slide 2", "Slide 3"]
-  )
-  if not isinstance(diapositivas, list):
-    diapositivas = ["Slide 1", "Slide 2"]
-  imagenes = []
-  for i, texto in enumerate(diapositivas[:3]):
-    img = Image.new(
-        "RGB", (1080, 1080), (240, 240, 240) if i > 0 else (10, 30, 60)
-    )
-    color_texto = (30, 30, 30) if i > 0 else (255, 255, 255)
-    draw = ImageDraw.Draw(img)
-    fuente = cargar_fuente(65)
-    lineas = ajustar_lineas(draw, str(texto).upper(), fuente, 900)
-    y = 540 - (len(lineas) * 40)
-    for linea in lineas:
-      w = draw.textlength(linea, font=fuente)
-      draw.text(((1080 - w) / 2, y), linea, font=fuente, fill=color_texto)
-      y += 80
-    if i == len(diapositivas) - 1:
-      draw.rectangle([200, 850, 880, 950], fill=(255, 196, 0))
-      w = draw.textlength("COMENTA PARA RECIBIR LA GUÍA", font=cargar_fuente(35))
-      draw.text(
-          ((1080 - w) / 2, 882),
-          "COMENTA PARA RECIBIR LA GUÍA",
-          font=cargar_fuente(35),
-          fill=(0, 0, 0),
-      )
-    imagenes.append(img)
-  if imagenes:
-    imagenes[0].save(
-        "linkedin_carrusel.pdf", save_all=True, append_images=imagenes[1:]
-    )
-    log.info("💼 PDF LinkedIn generado.")
-
-
-# ---------------------------------------------------------------------------
-# 5. MONTAJE DE VÍDEO (RECORTE CENTRADO 1080x1920 CORREGIDO)
-# ---------------------------------------------------------------------------
-async def generar_audio(texto: str, archivo: str) -> list:
-  com = edge_tts.Communicate(
-      texto, "es-ES-AlvaroNeural", rate="+6%", boundary="WordBoundary"
-  )
-  eventos = []
-  with open(archivo, "wb") as f:
-    async for chunk in com.stream():
-      if chunk["type"] == "audio":
-        f.write(chunk["data"])
-      elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-        eventos.append(
-            (chunk["offset"] / 1e7, chunk["duration"] / 1e7, chunk["text"])
-        )
-  return eventos
-
-
-def descargar_fondos_pexels() -> list:
-  api_key = os.environ.get("PEXELS_API_KEY")
-  if not api_key:
-    return []
-  rutas = []
-  try:
-    q = random.choice([
-        "cargo ship",
-        "logistics warehouse",
-        "shipping containers",
-        "freight logistics",
-    ])
-    r = requests.get(
-        f"https://api.pexels.com/videos/search?query={q}&orientation=portrait&per_page=15",
-        headers={"Authorization": api_key},
-        timeout=30,
-    )
-    for v in r.json().get("videos", [])[:NUM_FONDOS]:
-      archivos = [
-          f
-          for f in v["video_files"]
-          if f["file_type"] == "video/mp4" and f["height"] >= 1080
-      ]
-      if not archivos:
-        continue
-      ruta = f"bg_{len(rutas)}.mp4"
-      with requests.get(archivos[0]["link"], stream=True) as resp:
-        with open(ruta, "wb") as f:
-          for chunk in resp.iter_content(1024 * 256):
-            f.write(chunk)
-      rutas.append(ruta)
-  except Exception:
-    pass
-  return rutas
-
-
-def montar_video(script: str, hook: str, archivo_salida: str):
-  audio_path = "temp_voice.mp3"
-  eventos = asyncio.run(generar_audio(script, audio_path))
-  voz = AudioFileClip(audio_path)
-  dur = voz.duration + 0.5
-
-  rutas = descargar_fondos_pexels()
-  base = []
-  for r in rutas:
-    try:
-      clip = VideoFileClip(r).without_audio()
-      if clip.w / clip.h > 1080 / 1920:
-        clip = clip.resize(height=1920)
-      else:
-        clip = clip.resize(width=1080)
-      clip = clip.crop(
-          x_center=clip.w / 2,
-          y_center=clip.h / 2,
-          width=1080,
-          height=1920,
-      )
-      clip = clip.resize(lambda t: 1 + 0.03 * (t / clip.duration))
-      base.append(clip)
-    except Exception:
-      pass
-
-  if base:
-    segmentos, total, i = [], 0.0, 0
-    while total < dur:
-      c = base[i % len(base)]
-      d = min(SEGUNDOS_POR_PLANO, c.duration)
-      segmentos.append(c.subclip(0, d))
-      total += d
-      i += 1
-    fondo = concatenate_videoclips(segmentos, method="compose").subclip(0, dur)
-  else:
-    fondo = ColorClip((1080, 1920), color=(15, 23, 42)).set_duration(dur)
-
-  capas = [
-      fondo,
-      ColorClip((1080, 1920), color=(0, 0, 0))
-      .set_opacity(0.35)
-      .set_duration(dur),
-  ]
-
-  if hook:
-    arr = render_texto_rgba(hook.upper(), 960, 60, (255, 255, 255, 255), 4)
-    capas.append(
-        ImageClip(arr).set_start(0).set_duration(3.0).set_position(("center", 250))
-    )
-
-  tokens = []
-  for ini, d_ev, t in eventos:
-    ws = t.split()
-    if not ws:
-      continue
-    paso = d_ev / len(ws) if d_ev > 0 else 0.3
-    for k, w in enumerate(ws):
-      tokens.append((ini + k * paso, ini + (k + 1) * paso, w))
-
-  grupos = []
-  for i in range(0, len(tokens), 2):
-    b = tokens[i : i + 2]
-    grupos.append([b[0][0], b[-1][1], " ".join(x[2] for x in b)])
-  for j in range(len(grupos) - 1):
-    grupos[j][1] = grupos[j + 1][0]
-  if grupos:
-    grupos[-1][1] = min(dur, grupos[-1][1] + 0.3)
-
-  for i, (ini, fin, txt) in enumerate(grupos):
-    t = limpiar_texto(txt).upper()
-    if not t:
-      continue
-    c = (255, 196, 0, 255) if i % 3 == 0 else (255, 255, 255, 255)
-    arr = render_texto_rgba(t, 980, 110, c, 6)
-    capas.append(
-        ImageClip(arr)
-        .set_start(ini)
-        .set_duration(fin - ini)
-        .set_position(("center", "center"))
-    )
-
-  def make_barra(t):
-    w_barra = int(1080 * (t / dur))
-    img = Image.new("RGB", (1080, 12), (0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 0, w_barra, 10], fill=(255, 196, 0))
-    return np.array(img)
-
-  barra_clip = VideoClip(make_barra, duration=dur).set_position(("left", "top"))
-  capas.append(barra_clip)
-
-  final = (
-      CompositeVideoClip(capas, size=(1080, 1920))
-      .set_duration(dur)
-      .set_audio(voz)
-  )
-  final.write_videofile(
-      archivo_salida,
-      fps=24,
-      codec="libx264",
-      audio_codec="aac",
-      preset="ultrafast",
-      logger=None,
-  )
-  voz.close()
-  final.close()
-  for f in rutas:
-    if os.path.exists(f):
-      os.remove(f)
-
-
-# ---------------------------------------------------------------------------
-# MAIN
-# ---------------------------------------------------------------------------
-def main():
-  log.info("🚀 Arrancando Agencia 360 (Versión de Élite Corregida)...")
-  api_key = os.environ.get("GROQ_API_KEY")
-  if not api_key:
-    raise ErrorFatal("Falta GROQ_API_KEY.")
-
-  df = descargar_csv(CSV_URL)
-  prod = df.sample(n=1).iloc[0]
-  nombre, problemas, palabra = (
-      prod["NOMBRE_PRODUCTO"],
-      prod["PROBLEMAS_QUE_RESUELVE"],
-      prod["PALABRA_CLAVE_MANYCHAT"],
-  )
-  enlace = prod["ENLACE_HOTMART"]
-
-  prompt = f"""
-    Copywriter B2B logística. Producto: '{nombre}'. Problema: '{problemas}'.
-    Debes generar contenido de alta conversión en ESPAÑOL.
-    
-    JSON REQUERIDO EXACTO:
-    - video_script (Español, max 60 palabras, dolor + solución + CTA 'Comenta {palabra}')
-    - hook_text (max 6 palabras de impacto)
-    - tiktok_caption (Texto para TikTok con hashtags)
-    - ig_reel_caption (Texto para Instagram Reels con hashtags)
-    - ig_post_image_text (Frase corta técnica para imagen estática de Instagram)
-    - youtube_seo (Objeto con 'title' y 'description')
-    - pinterest_pins (Array de 3 objetos, cada uno con 'title' y 'description' que incluya CTA)
-    - linkedin_story (Post texto narrativo contando una anécdota real de la trinchera logística)
-    - linkedin_pdf_slides (Array de 3 strings cortos con lecciones de logística para un carrusel)
-    """
-
-  client = Groq(api_key=api_key)
-  contenido = generar_contenido(client, prompt)
-
-  with open("TEXTOS_PARA_REDES.txt", "w", encoding="utf-8") as f:
-    f.write(f"=== TIKTOK ===\n{contenido.get('tiktok_caption', '')}\n\n")
-    f.write(
-        f"=== INSTAGRAM REELS ===\n{contenido.get('ig_reel_caption', '')}\n\n"
-    )
-    f.write(
-        f"=== LINKEDIN STORY ===\n{contenido.get('linkedin_story', '')}\n\n"
-    )
-    yt = contenido.get("youtube_seo", {})
-    if isinstance(yt, dict):
-      f.write(
-          f"=== YOUTUBE SHORTS ===\nTítulo: {yt.get('title', '')}\nDescripción:"
-          f" {yt.get('description', '')}\n\n"
-      )
-    f.write(f"=== ENLACE DIRECTO ===\n{enlace}\n")
-
-  yt_dict = contenido.get("youtube_seo") if isinstance(contenido.get("youtube_seo"), dict) else {}
-  pines_lista = contenido.get("pinterest_pins") if isinstance(contenido.get("pinterest_pins"), list) else []
-  primer_pin = pines_lista[0] if pines_lista and isinstance(pines_lista[0], dict) else {}
-
-  titulo_unificado = str(yt_dict.get("title") or primer_pin.get("title") or nombre).strip()
-  desc_unificada = str(yt_dict.get("description") or contenido.get("ig_reel_caption") or "").strip()
-  pin_desc = str(primer_pin.get("description") or desc_unificada).strip()
-
-  with open("metadatos_redes.json", "w", encoding="utf-8") as f:
-    json.dump(
-        {
-            "nombre_producto": nombre,
-            "palabra_clave": palabra,
-            "enlace_hotmart": enlace,
-            "titulo": titulo_unificado,
-            "descripcion": desc_unificada,
-            "enlace": enlace,
-            "tablero": "importación",
-            "tiktok_caption": str(contenido.get("tiktok_caption", "")).strip(),
-            "ig_reel_caption": str(contenido.get("ig_reel_caption", "")).strip(),
-            "linkedin_text": str(contenido.get("linkedin_story", "")).strip(),
-            "pinterest_description": pin_desc,
-            "contenido": contenido,
+            "temperature": 0.75,
+            "max_tokens": 3200,
         },
-        f,
-        ensure_ascii=False,
-        indent=2,
+        timeout=60,
     )
-
-  log.info("🖼️ Fabricando Pines, Post IG y PDF LinkedIn...")
-  generar_pines(contenido)
-  generar_post_ig(contenido)
-  generar_pdf_linkedin(contenido)
-
-  log.info("🎞️ Renderizando MP4 de Élite...")
-  guion = str(
-      contenido.get("video_script", f"Problemas logísticos. Comenta {palabra}")
-  )
-  hook = str(contenido.get("hook_text", ""))
-
-  montar_video(guion, hook, "video_final.mp4")
-
-  log.info("🏁 Operación completada con éxito.")
+    resp.raise_for_status()
+    raw = resp.json()["choices"][0]["message"]["content"].strip()
+    raw = re.sub(r"^```(?:json)?\s*", "", raw)
+    raw = re.sub(r"\s*```$", "", raw)
+    return json.loads(raw)
 
 
-if __name__ == "__main__":
-  try:
-    main()
-  except Exception as e:
-    log.error(f"❌ ERROR FATAL: {e}")
-    sys.exit(1)
+def descargar_video_pexels_unico(api_key: str, query: str, historial: dict, usados_sesion: set, idx: int) -> str:
+    headers = {"Authorization": api_key}
+    consultas = [query, "cargo ship container port", "logistics warehouse freight", "cargo plane airport"]
+    usados_global = set(historial.get("pexels_video_ids", []))
+
+    for q in consultas:
+        pagina = random.randint(1, 4)
+        for p in (pagina, 1):
+            try:
+                r = requests.get(
+                    "https://api.pexels.com/videos/search",
+                    headers=headers,
+                    params={"query": q, "orientation": "portrait", "per_page": 15, "page": p},
+                    timeout=20,
+                )
+                if r.status_code != 200:
+                    continue
+                videos = r.json().get("videos", [])
+                random.shuffle(videos)
+                for vid in videos:
+                    vid_id = vid.get("id")
+                    if not vid_id or vid_id in usados_sesion or vid_id in usados_global:
+                        continue
+                    archivos = [
+                        f for f in vid.get("video_files", [])
+                        if f.get("file_type") == "video/mp4" and (f.get("height") or 0) >= 720
+                    ]
+                    if not archivos:
+                        archivos = [f for f in vid.get("video_files", []) if f.get("file_type") == "video/mp4"]
+                    if not archivos:
+                        continue
+                    archivos.sort(key=lambda x: abs((x.get("height") or 1280) - 1280))
+                    url_mp4 = archivos[0]["link"]
+                    ruta_local = f"clip_tmp_{idx}.mp4"
+                    with requests.get(url_mp4, stream=True, timeout=45) as dl:
+                        dl.raise_for_status()
+                        with open(ruta_local, "wb") as out:
+                            for chunk in dl.iter_content(chunk_size=1024 * 256):
+                                out.write(chunk)
+                    usados_sesion.add(vid_id)
+                    historial["pexels_video_ids"].append(vid_id)
+                    return ruta_local
+            except Exception:
+                continue
+
+    # Si se agotaran todos los nuevos, reutiliza uno cualquiera distinto en la sesión
+    r = requests.get(
+        "https://api.pexels.com/videos/search",
+        headers=headers,
+        params={"query": query, "orientation": "portrait", "per_page": 15, "page": random.randint(1, 5)},
+        timeout=20,
+    )
+    videos = r.json().get("videos", [])
+    random.shuffle(videos)
+    for vid in videos:
+        if vid.get("id") not in usados_sesion:
+            archivos = [f for f in vid.get("video_files", []) if f.get("file_type") == "video/mp4"]
+            if archivos:
+                ruta_local = f"clip_tmp_{idx}.mp4"
+                with requests.get(archivos[0]["link"], stream=True, timeout=45) as dl:
+                    with open(ruta_local, "wb") as out:
+                        for chunk in dl.iter_content(chunk_size=1024 * 256):
+                            out.write(chunk)
+                usados_sesion.add(vid.get("id"))
+                return ruta_local
+    raise RuntimeError("No se pudo descargar vídeo de Pexels.")
+
+
+def descargar_fotos_pexels_unicas(api_key: str, queries: list[str], historial: dict, cantidad: int = 4) -> list[str]:
+    headers = {"Authorization": api_key}
+    usados_global = set(historial.get("pexels_photo_ids", []))
+    usados_sesion = set()
+    rutas = []
+    pool_queries = queries + ["container ship", "freight logistics", "customs cargo", "port terminal"]
+
+    for i in range(cantidad):
+        q = pool_queries[i % len(pool_queries)]
+        descargada = False
+        for p in (random.randint(1, 4), 1):
+            try:
+                r = requests.get(
+                    "https://api.pexels.com/v1/search",
+                    headers=headers,
+                    params={"query": q, "orientation": "portrait", "per_page": 15, "page": p},
+                    timeout=20,
+                )
+                if r.status_code != 200:
+                    continue
+                fotos = r.json().get("photos", [])
+                random.shuffle(fotos)
+                for foto in fotos:
+                    fid = foto.get("id")
+                    if not fid or fid in usados_sesion or fid in usados_global:
+                        continue
+                    url_img = foto.get("src", {}).get("large2x") or foto.get("src", {}).get("large")
+                    if not url_img:
+                        continue
+                    ruta = f"foto_pexels_{i+1}.jpg"
+                    img_data = requests.get(url_img, timeout=30).content
+                    with open(ruta, "wb") as f:
+                        f.write(img_data)
+                    usados_sesion.add(fid)
+                    historial["pexels_photo_ids"].append(fid)
+                    rutas.append(ruta)
+                    descargada = True
+                    break
+            except Exception:
+                continue
+            if descargada:
+                break
+
+        if not descargada:
+            ruta = f"foto_pexels_{i+1}.jpg"
+            img = Image.new("RGB", (1080, 1500), (16, 28, 48))
+            img.save(ruta, quality=92)
+            rutas.append(ruta)
+
+    return rutas
+
+
+def ajustar_imagen_fondo(ruta_img: str, ancho: int, alto: int) -> Image.Image:
+    img = Image.open(ruta_img).convert("RGB")
+    ratio_obj = ancho / alto
+    ratio_act = img.width / img.height
+    if ratio_act > ratio_obj:
+        nuevo_w = int(img.height * ratio_obj)
+        left = (img.width - nuevo_w) // 2
+        img = img.crop((left, 0, left + nuevo_w, img.height))
+    else:
+        nuevo_h = int(img.width / ratio_obj)
+        top = (img.height - nuevo_h) // 2
+        img = img.crop((0, top, img.width, top + nuevo_h))
+    return img.resize((ancho, alto), Image.Resampling.LANCZOS)
+
+
+def envolver_texto(draw: ImageDraw.ImageDraw, texto: str, fuente, max_ancho: int) -> list[str]:
+    palabras = texto.split()
+    lineas = []
+    actual = ""
+    for palabra in palabras:
+        prueba = f"{actual} {palabra}".strip()
+        bbox = draw.textbbox((0, 0), prueba, font=fuente)
+        if (bbox[2] - bbox[0]) <= max_ancho:
+            actual = prueba
+        else:
+            if actual:
+                lineas.append(actual)
+            actual = palabra
+    if actual:
+        lineas.append(actual)
+    return lineas
+
+
+def fabricar_pines(datos: dict, fotos: list[str]) -> None:
+    os.makedirs("pines", exist_ok=True)
+    pines_meta = datos.get("pinterest_pins", [])
+    for idx in range(3):
+        info = pines_meta[idx] if idx < len(pines_meta) else {}
+        tit = (info.get("overlay_titulo") or "EVITA SOBRECOSTES EN ADUANAS").upper()
+        sub = info.get("overlay_sub") or "Guía práctica de importación CIFDEF"
+
+        base = ajustar_imagen_fondo(fotos[idx % len(fotos)], 1000, 1500)
+        overlay = Image.new("RGBA", (1000, 1500), (8, 16, 30, 145))
+        comp = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+        draw = ImageDraw.Draw(comp)
+
+        # Banda superior de marca
+        draw.rounded_rectangle([(60, 60), (340, 130)], radius=16, fill=(212, 168, 56))
+        draw.text((95, 76), "CIFDEF PRO", fill=(12, 20, 35), font=cargar_fuente(34, True))
+
+        # Caja central de título
+        f_tit = cargar_fuente(66, True)
+        lineas = envolver_texto(draw, tit, f_tit, 860)
+        y = 520
+        for linea in lineas:
+            draw.text((70, y), linea, fill=(255, 255, 255), font=f_tit)
+            y += 84
+
+        draw.rectangle([(70, y + 18), (290, y + 28)], fill=(212, 168, 56))
+        f_sub = cargar_fuente(38, False)
+        for linea in envolver_texto(draw, sub, f_sub, 860):
+            y += 52
+            draw.text((70, y), linea, fill=(225, 232, 240), font=f_sub)
+
+        # Botón inferior
+        draw.rounded_rectangle([(70, 1280), (930, 1390)], radius=24, fill=(212, 168, 56))
+        draw.text((225, 1312), "DESCARGAR GUÍA COMPLETA →", fill=(12, 20, 35), font=cargar_fuente(36, True))
+
+        ruta_pin = f"pines/pin_{idx+1}.jpg"
+        comp.save(ruta_pin, quality=92)
+        log.info(f"📌 Pin {idx+1} generado con foto real única.")
+
+
+def fabricar_post_ig(datos: dict, foto: str) -> None:
+    ig = datos.get("ig_post", {})
+    titular = (ig.get("titular") or "3 ERRORES QUE BLOQUEAN TU IMPORTACIÓN").upper()
+    subtitulo = ig.get("subtitulo") or "Revisa esto antes de pagar a tu proveedor:"
+    puntos = ig.get("puntos") or [
+        "1. Comprar en CIF sin conocer los gastos en destino.",
+        "2. No revisar la partida arancelaria antes del embarque.",
+        "3. Enviar mercancía sin certificado CE ni factura correcta.",
+    ]
+
+    base = ajustar_imagen_fondo(foto, 1080, 1350)
+    overlay = Image.new("RGBA", (1080, 1350), (10, 18, 34, 185))
+    comp = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+    draw = ImageDraw.Draw(comp)
+
+    draw.rounded_rectangle([(65, 60), (330, 125)], radius=14, fill=(212, 168, 56))
+    draw.text((95, 75), "CIFDEF | GUÍA", fill=(10, 18, 34), font=cargar_fuente(30, True))
+
+    f_tit = cargar_fuente(58, True)
+    y = 190
+    for linea in envolver_texto(draw, titular, f_tit, 950):
+        draw.text((65, y), linea, fill=(255, 255, 255), font=f_tit)
+        y += 74
+
+    f_sub = cargar_fuente(34, False)
+    y += 15
+    for linea in envolver_texto(draw, subtitulo, f_sub, 950):
+        draw.text((65, y), linea, fill=(212, 168, 56), font=f_sub)
+        y += 46
+
+    y += 35
+    f_punto = cargar_fuente(34, True)
+    for punto in puntos[:3]:
+        draw.rounded_rectangle([(65, y), (1015, y + 155)], radius=20, fill=(22, 35, 60))
+        py = y + 28
+        for l_p in envolver_texto(draw, punto, f_punto, 880):
+            draw.text((95, py), l_p, fill=(248, 250, 252), font=f_punto)
+            py += 44
+        y += 180
+
+    draw.rounded_rectangle([(65, 1170), (1015, 1265)], radius=20, fill=(212, 168, 56))
+    draw.text((145, 1198), 'COMENTA "ADUANA" Y TE ENVÍO LA GUÍA 📩', fill=(10, 18, 34), font=cargar_fuente(33, True))
+
+    comp.save("ig_post_estatico.jpg", quality=93)
+    log.info("📷 Post estático IG generado (1080x1350).")
+
+
+def fabricar_pdf_linkedin(datos: dict, fotos: list[str]) -> None:
+    car = datos.get("linkedin_carrusel", {})
+    p_tit = (car.get("portada_titulo") or datos.get("titulo", "CLAVES DE IMPORTACIÓN")).upper()
+    p_sub = car.get("portada_subtitulo") or "Protocolo operativo CIFDEF para evitar sobrecostes"
+    slides_data = car.get("slides") or []
+
+    paginas = []
+
+    # Portada
+    base0 = ajustar_imagen_fondo(fotos[0], 1080, 1350)
+    ov0 = Image.new("RGBA", (1080, 1350), (12, 22, 40, 195))
+    s0 = Image.alpha_composite(base0.convert("RGBA"), ov0).convert("RGB")
+    d0 = ImageDraw.Draw(s0)
+    d0.rounded_rectangle([(70, 75), (360, 140)], radius=14, fill=(212, 168, 56))
+    d0.text((100, 90), "CIFDEF B2B", fill=(12, 22, 40), font=cargar_fuente(32, True))
+    y = 380
+    f_pt = cargar_fuente(64, True)
+    for l in envolver_texto(d0, p_tit, f_pt, 940):
+        d0.text((70, y), l, fill=(255, 255, 255), font=f_pt)
+        y += 82
+    d0.rectangle([(70, y + 20), (310, y + 32)], fill=(212, 168, 56))
+    y += 65
+    f_ps = cargar_fuente(36, False)
+    for l in envolver_texto(d0, p_sub, f_ps, 940):
+        d0.text((70, y), l, fill=(220, 228, 238), font=f_ps)
+        y += 48
+    d0.text((70, 1210), "Desliza para ver el protocolo completo →", fill=(212, 168, 56), font=cargar_fuente(34, True))
+    paginas.append(s0)
+
+    # Slides de contenido
+    for i, sl in enumerate(slides_data[:3]):
+        s = Image.new("RGB", (1080, 1350), (15, 25, 45))
+        d = ImageDraw.Draw(s)
+        d.rectangle([(0, 0), (1080, 18)], fill=(212, 168, 56))
+        d.text((75, 85), f"CIFDEF | PASO {i+1} DE {len(slides_data[:3])}", fill=(212, 168, 56), font=cargar_fuente(28, True))
+        y = 220
+        f_st = cargar_fuente(54, True)
+        for l in envolver_texto(d, (sl.get("titulo") or "").upper(), f_st, 930):
+            d.text((75, y), l, fill=(255, 255, 255), font=f_st)
+            y += 70
+        d.rectangle([(75, y + 20), (260, y + 30)], fill=(212, 168, 56))
+        y += 85
+        f_tx = cargar_fuente(40, False)
+        for l in envolver_texto(d, sl.get("texto") or "", f_tx, 930):
+            d.text((75, y), l, fill=(230, 236, 245), font=f_tx)
+            y += 58
+        d.text((75, 1230), "CIFDEF Logistics — Comercio Exterior y
