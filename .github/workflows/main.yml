@@ -9,13 +9,18 @@ on:
         type: boolean
         default: false
   schedule:
-    # Bloque Tarde (Lunes, Miércoles y Viernes 18:00 España = 17:00 UTC): Short + TikTok + IG (Reel/Post) + LinkedIn PDF + 2 Pines
+    # Bloque Tarde (Lunes, Miércoles y Viernes 18:00 España = 17:00 UTC)
     - cron: '0 17 * * 1,3,5'
-    # Bloque Mañana B2B (Martes y Jueves 09:30 España = 08:30 UTC): LinkedIn Vídeo + Pin 3 SEO (sin gastar cuota de TikTok)
+    # Respaldo Tarde (18:45 España = 17:45 UTC): solo arranca si la de las 18:00 no encendió o falló
+    - cron: '45 17 * * 1,3,5'
+    # Bloque Mañana B2B (Martes y Jueves 09:30 España = 08:30 UTC)
     - cron: '30 8 * * 2,4'
+    # Respaldo Mañana B2B (10:15 España = 09:15 UTC): solo arranca si la de las 09:30 no encendió o falló
+    - cron: '15 9 * * 2,4'
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: mega-maquina-cifdef
@@ -24,31 +29,72 @@ concurrency:
 jobs:
   arrancar_cerebro:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
+      - name: 🛡️ Comprobar si la máquina ya publicó hoy (Evitar duplicados)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            HOY=$(date -u +%Y-%m-%d)
+            EXITOS=$(gh run list --workflow="main.yml" --status=success --limit=10 --json createdAt --jq "[.[] | select(.createdAt | startswith(\"$HOY\"))] | length")
+            echo "Ejecuciones exitosas hoy ($HOY UTC): $EXITOS"
+            if [ "$EXITOS" -gt "0" ]; then
+              echo "✅ La ejecución principal de hoy ya publicó con éxito. Apagando respaldo."
+              echo "SALTAR=true" >> $GITHUB_ENV
+              exit 0
+            fi
+          fi
+          echo "🚀 Sin publicaciones previas hoy (o arranque manual). Iniciando motor..."
+          echo "SALTAR=false" >> $GITHUB_ENV
+
       - name: 📥 Extraer archivos e historial anti-duplicados
+        if: env.SALTAR != 'true'
         uses: actions/checkout@v4
 
       - name: ⚙️ Preparar ordenador virtual
+        if: env.SALTAR != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: 📦 Instalar librerías y navegador
+      - name: 📦 Instalar librerías y navegador (con 3 reintentos)
+        if: env.SALTAR != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu fonts-liberation
-          pip install pandas groq requests edge-tts moviepy==1.0.3 pillow numpy google-api-python-client google-auth-oauthlib playwright
-          playwright install chromium --with-deps
+          for intento in 1 2 3; do
+            echo "Intento $intento/3 instalando entorno..."
+            sudo apt-get update && \
+            sudo apt-get install -y ffmpeg fonts-dejavu fonts-liberation && \
+            pip install pandas groq requests edge-tts moviepy==1.0.3 pillow numpy google-api-python-client google-auth-oauthlib playwright && \
+            playwright install chromium --with-deps && break
+            if [ "$intento" -eq 3 ]; then
+              echo "❌ Servidor saturado tras 3 intentos instalando entorno. Abortando sin publicar."
+              exit 1
+            fi
+            echo "⚠️ Reintentando instalación en 30 segundos..."
+            sleep 30
+          done
 
-      - name: 🚀 Ejecutar Agencia 360 (Generar Arsenal Único)
+      - name: 🚀 Ejecutar Agencia 360 (con 3 reintentos — si falla, no publica)
+        if: env.SALTAR != 'true'
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
-          python main.py
+          for intento in 1 2 3; do
+            echo "Intento $intento/3 generando contenido y vídeo..."
+            python main.py && break
+            if [ "$intento" -eq 3 ]; then
+              echo "❌ Fallo definitivo en main.py tras 3 intentos. Abortando sin publicar nada."
+              exit 1
+            fi
+            echo "⚠️ API saturada o error temporal. Reintentando en 45 segundos..."
+            sleep 45
+          done
 
       - name: 💾 Guardar historial de vídeos/fotos usados (Anti-repetición)
+        if: env.SALTAR != 'true'
         run: |
           if [ -f historial_usados.json ]; then
             git config user.name "CIFDEF Bot"
@@ -60,20 +106,27 @@ jobs:
 
       - name: 📺 1/5 - Publicar Short en YouTube (L/X/V + Manual)
         if: |
+          env.SALTAR != 'true' &&
           (github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok) &&
-          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5')
+          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5' || github.event.schedule == '45 17 * * 1,3,5')
         continue-on-error: true
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
         run: |
-          python subir_youtube.py
+          for intento in 1 2; do
+            python subir_youtube.py && break
+            if [ "$intento" -eq 2 ]; then exit 1; fi
+            echo "⚠️ Reintentando YouTube en 30 segundos..."
+            sleep 30
+          done
 
       - name: 📸 2/5 - Publicar en Instagram (L/V Reel, X Post Estático)
         if: |
+          env.SALTAR != 'true' &&
           (github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok) &&
-          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5')
+          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5' || github.event.schedule == '45 17 * * 1,3,5')
         continue-on-error: true
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
@@ -81,35 +134,58 @@ jobs:
           ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           IG_MODE: 'auto'
         run: |
-          python subir_instagram.py
+          for intento in 1 2; do
+            python subir_instagram.py && break
+            if [ "$intento" -eq 2 ]; then exit 1; fi
+            echo "⚠️ Reintentando Instagram en 30 segundos..."
+            sleep 30
+          done
 
       - name: 💼 3/5 - Publicar en LinkedIn (L/X/V Carrusel PDF, M/J Vídeo B2B)
-        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
+        if: env.SALTAR != 'true' && (github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok)
         continue-on-error: true
         env:
           LINKEDIN_ACCESS_TOKEN: ${{ secrets.LINKEDIN_ACCESS_TOKEN }}
           LINKEDIN_MODE: 'auto'
         run: |
-          python subir_linkedin.py
+          for intento in 1 2; do
+            python subir_linkedin.py && break
+            if [ "$intento" -eq 2 ]; then exit 1; fi
+            echo "⚠️ Reintentando LinkedIn en 30 segundos..."
+            sleep 30
+          done
 
       - name: 🎵 4/5 - Publicar Vídeo en TikTok (L/X/V + Manual - 12/13 mes)
-        if: github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5'
+        if: |
+          env.SALTAR != 'true' &&
+          (github.event_name != 'schedule' || github.event.schedule == '0 17 * * 1,3,5' || github.event.schedule == '45 17 * * 1,3,5')
         continue-on-error: true
         env:
           MUT_API_KEY: ${{ secrets.MUT_API_KEY }}
           TIKTOK_ACCOUNT_ID: ${{ secrets.TIKTOK_ACCOUNT_ID }}
         run: |
-          python subir_tiktok.py
+          for intento in 1 2; do
+            python subir_tiktok.py && break
+            if [ "$intento" -eq 2 ]; then exit 1; fi
+            echo "⚠️ Reintentando TikTok en 30 segundos..."
+            sleep 30
+          done
 
       - name: 📌 5/5 - Publicar Pines JPG en Pinterest (L/X/V Pines 1-2, M/J Pin 3)
-        if: github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok
+        if: env.SALTAR != 'true' && (github.event_name != 'workflow_dispatch' || !inputs.solo_tiktok)
         continue-on-error: true
         env:
           PINTEREST_COOKIES: ${{ secrets.PINTEREST_COOKIES }}
         run: |
-          python subir_pinterest.py
+          for intento in 1 2; do
+            python subir_pinterest.py && break
+            if [ "$intento" -eq 2 ]; then exit 1; fi
+            echo "⚠️ Reintentando Pinterest en 30 segundos..."
+            sleep 30
+          done
 
       - name: 🗂️ Entregar Arsenal de Contenido
+        if: env.SALTAR != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Paquete_Omnicanal_ES
