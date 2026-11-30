@@ -1,233 +1,92 @@
-import glob
+import datetime
 import json
+import math
 import os
 import sys
 import time
-import urllib.parse
 import requests
 
-LINKEDIN_API_VERSION = "202610"
+
+def obtener_autor_urn(token: str) -> str:
+    headers = {"Authorization": f"Bearer {token}"}
+    r = requests.get("https://api.linkedin.com/v2/userinfo", headers=headers, timeout=20)
+    if r.status_code == 200 and r.json().get("sub"):
+        data = r.json()
+        urn = f"urn:li:person:{data['sub']}"
+        print(f"      Perfil autenticado: {data.get('name', 'CIFDEF')} ({urn})")
+        return urn
+
+    r2 = requests.get("https://api.linkedin.com/v2/me", headers=headers, timeout=20)
+    if r2.status_code == 200 and r2.json().get("id"):
+        urn = f"urn:li:person:{r2.json()['id']}"
+        print(f"      Perfil autenticado: {urn}")
+        return urn
+
+    print(f"ERROR autenticando en LinkedIn: {r.text}")
+    sys.exit(1)
 
 
-def obtener_headers(access_token: str, json_content: bool = True) -> dict:
-    headers = {
-        "Authorization": f"Bearer {access_token}",
+def leer_texto_linkedin(ruta: str = "metadatos_redes.json") -> tuple[str, str]:
+    titulo = "Protocolo Operativo de Importación y Aduanas | CIFDEF"
+    texto = (
+        "En comercio exterior, el coste real no está en la factura del proveedor, "
+        "sino en lo que ocurre cuando el contenedor toca puerto sin la documentación revisada.\n\n"
+        "Guía completa aquí: https://pay.hotmart.com/S107833203M?checkoutMode=10"
+    )
+    if os.path.exists(ruta):
+        try:
+            with open(ruta, "r", encoding="utf-8") as f:
+                datos = json.load(f)
+            contenido = datos.get("contenido", datos)
+            li = datos.get("linkedin", {})
+            titulo = (datos.get("titulo") or titulo).strip()
+            texto = (li.get("linkedin_story") or contenido.get("linkedin_story") or texto).strip()
+        except Exception:
+            pass
+    return titulo[:120], texto[:2900]
+
+
+def publicar_carrusel_pdf(token: str, autor_urn: str, pdf_path: str, titulo: str, texto: str) -> bool:
+    print(f"[2/4] Inicializando subida de Carrusel PDF ({os.path.basename(pdf_path)})...")
+    headers_rest = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "LinkedIn-Version": "202501",
         "X-Restli-Protocol-Version": "2.0.0",
-        "Linkedin-Version": LINKEDIN_API_VERSION,
     }
-    if json_content:
-        headers["Content-Type"] = "application/json"
-    return headers
 
-
-def obtener_ruta_video() -> str:
-    """Busca automáticamente el vídeo .mp4 generado más reciente en el repositorio."""
-    ruta_env = os.getenv("VIDEO_PATH", "").strip()
-    if ruta_env and os.path.exists(ruta_env):
-        return ruta_env
-
-    nombres_prioritarios = [
-        "video_final.mp4",
-        "final.mp4",
-        "reel.mp4",
-        "short.mp4",
-        "output.mp4",
-    ]
-    for nombre in nombres_prioritarios:
-        if os.path.exists(nombre):
-            return nombre
-
-    candidatos = [
-        ruta
-        for ruta in glob.glob("**/*.mp4", recursive=True)
-        if not ruta.startswith((".git", "venv", ".venv", "env"))
-    ]
-    if not candidatos:
-        print("ERROR: No se encontró ningún archivo .mp4 para subir a LinkedIn.")
-        sys.exit(1)
-
-    return max(candidatos, key=os.path.getmtime)
-
-
-def construir_texto_y_titulo(ruta_metadatos: str = "metadatos_redes.json") -> tuple[str, str]:
-    """Lee metadatos_redes.json (si existe) y prepara el texto y título del post."""
-    if not os.path.exists(ruta_metadatos):
-        print("AVISO: No se encontró metadatos_redes.json. Se usará un texto por defecto.")
-        return "Nuevo vídeo disponible. #actualidad #noticias", "Nuevo vídeo"
-
-    try:
-        with open(ruta_metadatos, "r", encoding="utf-8") as f:
-            datos = json.load(f)
-    except Exception as e:
-        print(f"AVISO: Error leyendo {ruta_metadatos} ({e}). Se usará texto por defecto.")
-        return "Nuevo vídeo disponible. #actualidad #noticias", "Nuevo vídeo"
-
-    bloque = datos.get("linkedin") if isinstance(datos.get("linkedin"), dict) else datos
-
-    titulo = (bloque.get("titulo") or bloque.get("title") or "Nuevo vídeo").strip()
-    texto_directo = (
-        bloque.get("linkedin_text")
-        or bloque.get("caption")
-        or ""
-    ).strip()
-
-    if texto_directo:
-        texto = texto_directo
-    else:
-        descripcion = (
-            bloque.get("descripcion")
-            or bloque.get("description")
-            or ""
-        ).strip()
-        hashtags = bloque.get("hashtags") or ""
-        if isinstance(hashtags, list):
-            hashtags = " ".join(
-                tag if str(tag).startswith("#") else f"#{tag}" for tag in hashtags
-            )
-        hashtags = str(hashtags).strip()
-
-        partes = [p for p in [titulo, descripcion, hashtags] if p]
-        texto = "\n\n".join(partes) if partes else "Nuevo vídeo disponible."
-
-    # Límites oficiales de LinkedIn: 3000 caracteres en comentario y 200 en título de vídeo
-    return texto[:3000], titulo[:200]
-
-
-def obtener_author_urn(access_token: str) -> str:
-    """Obtiene el URN del perfil personal usando OpenID Connect (/v2/userinfo)."""
-    res = requests.get(
-        "https://api.linkedin.com/v2/userinfo",
-        headers={"Authorization": f"Bearer {access_token}"},
+    init_r = requests.post(
+        "https://api.linkedin.com/rest/documents?action=initializeUpload",
+        headers=headers_rest,
+        json={"initializeUploadRequest": {"owner": autor_urn}},
         timeout=30,
     )
-    if res.status_code != 200:
-        print(f"ERROR al obtener perfil de LinkedIn ({res.status_code}): {res.text}")
-        sys.exit(1)
+    if init_r.status_code not in (200, 201):
+        print(f"AVISO: LinkedIn Documents API no disponible ({init_r.status_code}); cambiando a Vídeo nativo.")
+        return False
 
-    data = res.json()
-    sub = data.get("sub", "").strip()
-    if not sub:
-        print(f"ERROR: No se encontró el campo 'sub' en userinfo: {data}")
-        sys.exit(1)
+    value = init_r.json().get("value", {})
+    upload_url = value.get("uploadUrl")
+    doc_urn = value.get("document")
+    if not upload_url or not doc_urn:
+        return False
 
-    nombre = data.get("name", "Usuario")
-    print(f"      Perfil autenticado: {nombre} (urn:li:person:{sub})")
-    return f"urn:li:person:{sub}"
-
-
-def publicar_video_linkedin(video_path: str, texto: str, titulo: str, access_token: str) -> str:
-    """Sube el archivo MP4 por bloques a LinkedIn Videos API y publica el post."""
-    file_size = os.path.getsize(video_path)
-    print(f"[1/5] Obteniendo identificador de perfil en LinkedIn...")
-    author_urn = obtener_author_urn(access_token)
-
-    print(f"[2/5] Inicializando subida de vídeo ({video_path} - {file_size / (1024 * 1024):.2f} MB)...")
-    init_payload = {
-        "initializeUploadRequest": {
-            "owner": author_urn,
-            "fileSizeBytes": file_size,
-            "uploadCaptions": False,
-            "uploadThumbnail": False,
-        }
-    }
-    init_res = requests.post(
-        "https://api.linkedin.com/rest/videos?action=initializeUpload",
-        headers=obtener_headers(access_token, json_content=True),
-        json=init_payload,
-        timeout=60,
-    )
-    if init_res.status_code != 200:
-        print(f"ERROR al inicializar subida ({init_res.status_code}): {init_res.text}")
-        sys.exit(1)
-
-    init_value = init_res.json().get("value", {})
-    video_urn = init_value.get("video")
-    upload_token = init_value.get("uploadToken", "")
-    upload_instructions = init_value.get("uploadInstructions", [])
-
-    if not video_urn or not upload_instructions:
-        print(f"ERROR: Respuesta incompleta de LinkedIn al inicializar: {init_res.text}")
-        sys.exit(1)
-
-    print(f"      Subida inicializada (URN: {video_urn}, bloques: {len(upload_instructions)}).")
-
-    print("[3/5] Transfiriendo archivo de vídeo a LinkedIn...")
-    etags = []
-    with open(video_path, "rb") as f:
-        for idx, instruccion in enumerate(upload_instructions, start=1):
-            upload_url = instruccion["uploadUrl"]
-            first_byte = int(instruccion["firstByte"])
-            last_byte = int(instruccion["lastByte"])
-            chunk_size = last_byte - first_byte + 1
-
-            f.seek(first_byte)
-            chunk = f.read(chunk_size)
-
-            part_res = requests.put(
-                upload_url,
-                headers={"Content-Type": "application/octet-stream"},
-                data=chunk,
-                timeout=300,
-            )
-            if part_res.status_code not in (200, 201):
-                print(f"ERROR subiendo bloque {idx}: {part_res.status_code} - {part_res.text}")
-                sys.exit(1)
-
-            etag = part_res.headers.get("ETag") or part_res.headers.get("etag")
-            if not etag:
-                print(f"ERROR: LinkedIn no devolvió ETag en el bloque {idx}.")
-                sys.exit(1)
-
-            etags.append(etag.strip('"'))
-            print(f"      Bloque {idx}/{len(upload_instructions)} subido.")
-
-    print("[4/5] Finalizando subida y esperando procesamiento...")
-    finalize_payload = {
-        "finalizeUploadRequest": {
-            "video": video_urn,
-            "uploadToken": upload_token,
-            "uploadedPartIds": etags,
-        }
-    }
-    fin_res = requests.post(
-        "https://api.linkedin.com/rest/videos?action=finalizeUpload",
-        headers=obtener_headers(access_token, json_content=True),
-        json=finalize_payload,
-        timeout=60,
-    )
-    if fin_res.status_code != 200:
-        print(f"ERROR al finalizar subida ({fin_res.status_code}): {fin_res.text}")
-        sys.exit(1)
-
-    encoded_urn = urllib.parse.quote(video_urn, safe="")
-    status_url = f"https://api.linkedin.com/rest/videos/{encoded_urn}"
-
-    for intento in range(1, 31):
-        time.sleep(6)
-        st_res = requests.get(
-            status_url,
-            headers=obtener_headers(access_token, json_content=False),
-            timeout=30,
+    print("[3/4] Subiendo PDF del carrusel a LinkedIn...")
+    with open(pdf_path, "rb") as f:
+        up_r = requests.put(
+            upload_url,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/pdf"},
+            data=f.read(),
+            timeout=60,
         )
-        if st_res.status_code != 200:
-            print(f"      Intento {intento}/30 -> Consultando estado ({st_res.status_code})...")
-            continue
+    if up_r.status_code not in (200, 201):
+        print(f"AVISO: Error subiendo binario PDF ({up_r.status_code}); cambiando a Vídeo nativo.")
+        return False
 
-        estado = st_res.json().get("status", "DESCONOCIDO")
-        print(f"      Intento {intento}/30 -> Estado del vídeo: {estado}")
-
-        if estado == "AVAILABLE":
-            break
-        if estado in ("PROCESSING_FAILED", "DELETED"):
-            print(f"ERROR: LinkedIn falló al procesar el vídeo: {st_res.text}")
-            sys.exit(1)
-    else:
-        print("ERROR: Tiempo de espera agotado procesando el vídeo en LinkedIn.")
-        sys.exit(1)
-
-    print("[5/5] Publicando post con vídeo en LinkedIn...")
+    time.sleep(4)
+    print("[4/4] Publicando post con Carrusel PDF en LinkedIn...")
     post_payload = {
-        "author": author_urn,
+        "author": autor_urn,
         "commentary": texto,
         "visibility": "PUBLIC",
         "distribution": {
@@ -238,36 +97,153 @@ def publicar_video_linkedin(video_path: str, texto: str, titulo: str, access_tok
         "content": {
             "media": {
                 "title": titulo,
-                "id": video_urn,
+                "id": doc_urn,
             }
         },
         "lifecycleState": "PUBLISHED",
         "isReshareDisabledByAuthor": False,
     }
-    post_res = requests.post(
+
+    pub_r = requests.post(
         "https://api.linkedin.com/rest/posts",
-        headers=obtener_headers(access_token, json_content=True),
+        headers=headers_rest,
         json=post_payload,
-        timeout=60,
+        timeout=30,
     )
-    if post_res.status_code not in (200, 201):
-        print(f"ERROR al publicar post ({post_res.status_code}): {post_res.text}")
+    if pub_r.status_code in (200, 201):
+        post_id = pub_r.headers.get("x-restli-id", doc_urn)
+        print(f"ÉXITO: Carrusel PDF publicado en LinkedIn correctamente. Post ID: {post_id}")
+        return True
+
+    print(f"AVISO: No se pudo publicar el carrusel ({pub_r.text}); cambiando a Vídeo nativo.")
+    return False
+
+
+def publicar_video_linkedin(token: str, autor_urn: str, video_path: str, texto: str) -> None:
+    file_size = os.path.getsize(video_path)
+    tamano_mb = file_size / (1024 * 1024)
+    print(f"[2/5] Inicializando subida de vídeo ({os.path.basename(video_path)} - {tamano_mb:.2f} MB)...")
+
+    headers_json = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "X-Restli-Protocol-Version": "2.0.0",
+    }
+
+    reg_payload = {
+        "registerUploadRequest": {
+            "recipes": ["urn:li:digitalmediaRecipe:feedshare-video"],
+            "owner": autor_urn,
+            "serviceRelationships": [
+                {"relationshipType": "OWNER", "identifier": "urn:li:userGeneratedContent"}
+            ],
+        }
+    }
+    reg = requests.post(
+        "https://api.linkedin.com/v2/assets?action=registerUpload",
+        headers=headers_json,
+        json=reg_payload,
+        timeout=30,
+    )
+    if reg.status_code not in (200, 201):
+        print(f"ERROR registrando subida en LinkedIn: {reg.text}")
         sys.exit(1)
 
-    post_id = post_res.headers.get("x-restli-id", "OK")
-    print(f"ÉXITO: Vídeo publicado en LinkedIn correctamente. Post ID: {post_id}")
-    return post_id
+    val = reg.json()["value"]
+    asset_urn = val["asset"]
+    upload_mechanism = val["uploadMechanism"]["com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"]
+    upload_url = upload_mechanism["uploadUrl"]
+
+    chunk_size = 4 * 1024 * 1024
+    total_bloques = math.ceil(file_size / chunk_size)
+    print(f"      Subida inicializada (URN: {asset_urn}, bloques: {total_bloques}).")
+
+    print("[3/5] Transfiriendo archivo de vídeo a LinkedIn...")
+    with open(video_path, "rb") as f:
+        for i in range(total_bloques):
+            chunk = f.read(chunk_size)
+            up = requests.put(
+                upload_url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/octet-stream",
+                },
+                data=chunk,
+                timeout=120,
+            )
+            if up.status_code not in (200, 201):
+                print(f"ERROR subiendo bloque {i+1}: {up.text}")
+                sys.exit(1)
+            print(f"      Bloque {i+1}/{total_bloques} subido.")
+
+    print("[4/5] Esperando procesamiento en LinkedIn...")
+    asset_id = asset_urn.split(":")[-1]
+    for intento in range(1, 31):
+        st = requests.get(
+            f"https://api.linkedin.com/v2/assets/{asset_id}",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=20,
+        )
+        estado = "AVAILABLE"
+        if st.status_code == 200:
+            recipes = st.json().get("recipes", [])
+            if recipes:
+                estado = recipes[0].get("status", "AVAILABLE")
+        print(f"      Intento {intento}/30 -> Estado del vídeo: {estado}")
+        if estado == "AVAILABLE":
+            break
+        time.sleep(3)
+
+    print("[5/5] Publicando post con vídeo en LinkedIn...")
+    ugc_payload = {
+        "author": autor_urn,
+        "lifecycleState": "PUBLISHED",
+        "specificContent": {
+            "com.linkedin.ugc.ShareContent": {
+                "shareCommentary": {"text": texto},
+                "shareMediaCategory": "VIDEO",
+                "media": [{"status": "READY", "media": asset_urn}],
+            }
+        },
+        "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+    }
+    pub = requests.post(
+        "https://api.linkedin.com/v2/ugcPosts",
+        headers=headers_json,
+        json=ugc_payload,
+        timeout=30,
+    )
+    if pub.status_code not in (200, 201):
+        print(f"ERROR publicando post en LinkedIn: {pub.text}")
+        sys.exit(1)
+
+    print(f"ÉXITO: Vídeo publicado en LinkedIn correctamente. Post ID: {pub.json().get('id', asset_urn)}")
 
 
 def main():
-    access_token = os.getenv("LINKEDIN_ACCESS_TOKEN", "").strip()
-    if not access_token:
-        print("ERROR: Falta la variable de entorno LINKEDIN_ACCESS_TOKEN en GitHub Secrets.")
+    token = os.getenv("LINKEDIN_ACCESS_TOKEN", "").strip()
+    modo = os.getenv("LINKEDIN_MODE", "auto").strip().lower()
+    if not token:
+        print("ERROR: Falta LINKEDIN_ACCESS_TOKEN.")
         sys.exit(1)
 
-    video_path = obtener_ruta_video()
-    texto, titulo = construir_texto_y_titulo("metadatos_redes.json")
-    publicar_video_linkedin(video_path, texto, titulo, access_token)
+    print("[1/5] Obteniendo identificador de perfil en LinkedIn...")
+    autor_urn = obtener_autor_urn(token)
+    titulo, texto = leer_texto_linkedin("metadatos_redes.json")
+
+    # Lunes (0), Miércoles (2), Viernes (4) -> Carrusel PDF; Martes/Jueves -> Vídeo
+    dia = datetime.datetime.utcnow().weekday()
+    toca_pdf = (modo == "pdf") or (modo == "auto" and dia in (0, 2, 4))
+
+    if toca_pdf and os.path.exists("linkedin_carrusel.pdf"):
+        if publicar_carrusel_pdf(token, autor_urn, "linkedin_carrusel.pdf", titulo, texto):
+            return
+
+    if not os.path.exists("video_final.mp4"):
+        print("ERROR: No se encontró video_final.mp4 para publicar en LinkedIn.")
+        sys.exit(1)
+
+    publicar_video_linkedin(token, autor_urn, "video_final.mp4", texto)
 
 
 if __name__ == "__main__":
