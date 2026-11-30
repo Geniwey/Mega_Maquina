@@ -58,10 +58,11 @@ jobs:
         run: |
           python subir_linkedin.py
 
-      - name: 🎵 4/5 - Publicar Vídeo en TikTok (FR)
+      - name: 🎵 4/5 - Publicar Vídeo en TikTok
         continue-on-error: true
         env:
-          TIKTOK_COOKIES: ${{ secrets.TIKTOK_COOKIES }}
+          MUT_API_KEY: ${{ secrets.MUT_API_KEY }}
+          TIKTOK_ACCOUNT_ID: ${{ secrets.TIKTOK_ACCOUNT_ID }}
         run: |
           python subir_tiktok.py
 
