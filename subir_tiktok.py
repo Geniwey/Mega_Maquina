@@ -27,16 +27,27 @@ def obtener_ruta_video() -> str:
     return os.path.abspath(max(candidatos, key=os.path.getmtime))
 
 
+def ajustar_limite_tiktok(texto: str, max_len: int = 88) -> str:
+    """Recorta el texto sin partir palabras ni hashtags para cumplir el límite de 90 caracteres."""
+    texto = " ".join(texto.split()).strip()
+    if len(texto) <= max_len:
+        return texto
+    recortado = texto[:max_len].rsplit(" ", 1)[0].strip()
+    return recortado if recortado else texto[:max_len]
+
+
 def construir_caption(ruta_metadatos: str = "metadatos_redes.json") -> str:
-    """Lee metadatos_redes.json y construye la descripción adaptada para TikTok."""
+    """Lee metadatos_redes.json y construye un título limpio de máximo 88 caracteres."""
+    por_defecto = "Claves de importación y aduanas #logistica #importacion"
+
     if not os.path.exists(ruta_metadatos):
-        return "Claves sobre importación y logística internacional. #logistica #importacion #comercioexterior"
+        return ajustar_limite_tiktok(por_defecto)
 
     try:
         with open(ruta_metadatos, "r", encoding="utf-8") as f:
             datos = json.load(f)
     except Exception:
-        return "Claves sobre importación y logística internacional. #logistica #importacion #comercioexterior"
+        return ajustar_limite_tiktok(por_defecto)
 
     bloque = datos.get("tiktok") if isinstance(datos.get("tiktok"), dict) else datos
 
@@ -63,9 +74,9 @@ def construir_caption(ruta_metadatos: str = "metadatos_redes.json") -> str:
         hashtags = str(hashtags).strip()
 
         partes = [p for p in [titulo, descripcion, hashtags] if p]
-        texto = " ".join(partes) if partes else "Nuevo vídeo CIFDEF. #logistica #importacion"
+        texto = " ".join(partes) if partes else por_defecto
 
-    return texto[:2200]
+    return ajustar_limite_tiktok(texto, max_len=88)
 
 
 def main():
@@ -79,7 +90,7 @@ def main():
     video_path = obtener_ruta_video()
     caption = construir_caption("metadatos_redes.json")
 
-    print(f"[1/2] Subiendo '{os.path.basename(video_path)}' a TikTok vía API oficial...")
+    print(f"[1/2] Subiendo '{os.path.basename(video_path)}' a TikTok ({len(caption)} caracteres): {caption}")
     url = "https://api.multi-upload-tool.com/api/v1/upload"
     headers = {"x-api-key": api_key}
 
