@@ -2,11 +2,13 @@ import asyncio
 import datetime
 import json
 import logging
+import math
 import os
 import random
 import re
 import subprocess
 import sys
+import wave
 import edge_tts
 import numpy as np
 import requests
@@ -17,6 +19,7 @@ if not hasattr(Image, "ANTIALIAS"):
 
 from moviepy.editor import (
     AudioFileClip,
+    CompositeAudioClip,
     CompositeVideoClip,
     ImageClip,
     VideoFileClip,
@@ -34,26 +37,48 @@ ENLACE_HOTMART = "https://pay.hotmart.com/S107833203M?checkoutMode=10"
 ARCHIVO_HISTORIAL = "historial_usados.json"
 
 BANCO_TEMAS = [
-    "El timo del flete de 300 EUR desde China que acaba en 2.400 EUR de multa en puerto",
-    "Por que comprar en Incoterm CIF en Alibaba es regalar tu margen en destino",
-    "Como evitar pagar 150 EUR al dia de Demurrage cuando aduanas frena tu contenedor",
-    "Los 3 datos de la factura comercial que hacen que aduanas bloquee tu carga",
-    "FOB vs CIF: la trampa oculta que usan los transitarios asiaticos con novatos",
-    "Cuanto pagas realmente de aranceles e IVA al importar a Espana (calculo real)",
-    "Sin marcado CE real aduanas destruye tu mercancia: como verificarlo antes",
-    "Como detectar en 2 minutos si un proveedor de Alibaba es un intermediario caro",
-    "Nunca pagues el 100% por adelantado a China sin clausula de inspeccion previa",
-    "Grupaje maritimo LCL vs contenedor completo: cuando te clavan gastos ocultos",
-    "El error con el codigo TARIC que te hace pagar el doble de arancel legal",
+    "El timo del flete de 300 EUR desde China que acaba en 2.400 EUR en puerto",
+    "Por que comprar en Incoterm CIF en Alibaba es regalar tu margen",
+    "Como evitar pagar 150 EUR al dia de Demurrage cuando aduanas frena tu carga",
+    "Los 3 datos de la factura comercial que hacen que aduanas bloquee tu palet",
+    "FOB vs CIF: la trampa oculta que usan los transitarios asiaticos",
+    "Cuanto pagas realmente de aranceles e IVA al importar a Espana",
+    "Sin marcado CE real aduanas destruye tu mercancia: como verificarlo",
+    "Como detectar en 2 minutos si un proveedor de Alibaba es intermediario",
+    "Nunca pagues el 100% por adelantado a China sin inspeccion previa",
+    "Grupaje maritimo LCL vs contenedor completo: cuando te clavan gastos",
+    "El error con el codigo TARIC que te hace pagar el doble de arancel",
     "Que pasa si tu proveedor chino baja el valor de la factura para ahorrar IVA",
-    "Seguro de carga ICC C vs ICC A: por que no cobras nada si se moja tu palet",
-    "El documento Telex Release que si no pides deja tu mercancia atrapada en barco",
-    "Gastos THC y T3 en puerto espanol: la factura sorpresa que nadie te avisa",
-    "Como traer muestras desde China por avion sin que DHL o FedEx te cobren 90 EUR",
-    "Incoterms EXW en China: por que aceptarlo te deja vendido ante la aduana",
+    "Seguro de carga ICC C vs ICC A: por que no cobras nada si se moja tu carga",
+    "El documento Telex Release que si no pides deja tu mercancia atrapada",
+    "Gastos THC y T3 en puerto espanol: la factura sorpresa en destino",
+    "Como traer muestras desde China por avion sin que el courier te clave 90 EUR",
+    "Incoterms EXW en China: por que aceptarlo te deja vendido en aduanas",
     "Control SOIVRE y sanidad: productos que jamas debes importar sin permiso",
-    "Como calcular si un producto de China es rentable antes de gastar un euro",
+    "Como calcular si un producto de China es rentable antes de invertir",
     "Etiquetado Made in China obligatorio: el fallo de 2 centimos que para un palet",
+    "Que hacer si tu mercancia entra en circuito rojo en la aduana espanola",
+    "Como negociar precio objetivo en Alibaba sin que bajen la calidad",
+    "Diferencia entre representante aduanero y transitario: quien te defiende",
+    "Importar electronica y baterias desde China: requisitos ADR y certificados",
+    "Como evitar que te copien el producto en fabrica al pedir muestras",
+    "Que es el EORI y por que sin este numero tu mercancia no sale de puerto",
+    "Packing List mal hecho: el motivo numero uno de inspeccion fisica",
+    "Como importar textiles y ropa sin bloqueo por etiquetado de composicion",
+    "El truco de dividir envios en paquetes pequenos que ya detecta aduanas",
+    "Cuando conviene traer por tren China-Europa frente a barco o avion",
+    "Como calcular el coste puesto en almacen Landed Cost antes de comprar",
+    "Que seguros exigir cuando compras en condiciones CIF o CIP",
+    "Los 5 documentos obligatorios antes de que el barco salga de Shenzhen",
+    "Como reclamar a un proveedor chino si la mercancia llega defectuosa",
+    "Importar juguetes o productos infantiles: ensayos EN71 obligatorios",
+    "Por que el precio EXW de Alibaba nunca es el precio real de compra",
+    "Como ahorrar hasta un 22% consolidando carga de varios proveedores",
+    "Aduanas en Canarias, Ceuta y Melilla: errores tipicos con el DUA",
+    "Que pasa cuando el Bill of Lading llega tarde y el barco ya atraco",
+    "Como validar certificados CE falsos que envian proveedores en PDF",
+    "Errores al pagar por transferencia SWIFT vs Trade Assurance en Alibaba",
+    "Checklist de 7 puntos antes de transferir el primer euro a Asia",
 ]
 
 
@@ -89,16 +114,22 @@ def cargar_historial() -> dict:
                     "pexels_video_ids": list(data.get("pexels_video_ids", [])),
                     "pexels_photo_ids": list(data.get("pexels_photo_ids", [])),
                     "temas_usados": list(data.get("temas_usados", [])),
+                    "tiktok_mensual": data.get("tiktok_mensual", {}),
                 }
         except Exception:
             pass
-    return {"pexels_video_ids": [], "pexels_photo_ids": [], "temas_usados": []}
+    return {
+        "pexels_video_ids": [],
+        "pexels_photo_ids": [],
+        "temas_usados": [],
+        "tiktok_mensual": {},
+    }
 
 
 def guardar_historial(historial: dict) -> None:
-    historial["pexels_video_ids"] = historial["pexels_video_ids"][-600:]
-    historial["pexels_photo_ids"] = historial["pexels_photo_ids"][-600:]
-    historial["temas_usados"] = historial["temas_usados"][-150:]
+    historial["pexels_video_ids"] = historial["pexels_video_ids"][-800:]
+    historial["pexels_photo_ids"] = historial["pexels_photo_ids"][-800:]
+    historial["temas_usados"] = historial["temas_usados"][-200:]
     with open(ARCHIVO_HISTORIAL, "w", encoding="utf-8") as f:
         json.dump(historial, f, ensure_ascii=False, indent=2)
 
@@ -171,9 +202,13 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
     datos["enlace_hotmart"] = ENLACE_HOTMART
     datos.setdefault("hook_visual", "NO IMPORTES SIN SABER ESTO")
     datos.setdefault("dato_cifra", "-1.850 EUR EN ADUANAS")
+    datos.setdefault("comp_mal_label", "Sin Control (CIF)")
+    datos.setdefault("comp_mal_valor", "3.200 EUR")
+    datos.setdefault("comp_bien_label", "Metodo CIFDEF (FOB)")
+    datos.setdefault("comp_bien_valor", "1.350 EUR")
 
     escenas = datos.get("escenas")
-    if not isinstance(escenas, list) or len(escenas) < 5:
+    if not isinstance(escenas, list) or len(escenas) < 6:
         escenas = [
             {
                 "narration": "Si compras en China asi, vas a perder dinero en puerto.",
@@ -182,7 +217,7 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
             },
             {
                 "narration": "El proveedor te ofrece envio regalado para cerrar la venta.",
-                "dato_pantalla": "FLETE BARATO = TRAMPA",
+                "dato_pantalla": "FLETE BARATO = CEBO",
                 "pexels_query": "container port crane",
             },
             {
@@ -206,12 +241,12 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
                 "pexels_query": "cargo truck highway",
             },
             {
-                "narration": "He reunido todo el protocolo paso a paso en una guia.",
-                "dato_pantalla": "CHECKLIST COMPLETO",
+                "narration": "Tienes todo el sistema y plantillas en mi guia operativa.",
+                "dato_pantalla": "GUIA PASO A PASO",
                 "pexels_query": "port terminal sunset",
             },
             {
-                "narration": "Comenta ADUANA ahora y te la envio por privado.",
+                "narration": "Comenta ADUANA ahora y te envio el enlace por privado.",
                 "dato_pantalla": "COMENTA ADUANA",
                 "pexels_query": "cargo plane airport",
             },
@@ -231,26 +266,39 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
     datos["youtube_seo"].setdefault("title", f"{datos['titulo']} #Shorts")
     datos["youtube_seo"].setdefault(
         "description",
-        f"{datos['descripcion']}\n\nGuia completa: {ENLACE_HOTMART}",
+        (
+            f"{datos['descripcion']}\n\n"
+            f"Descarga la Guia Operativa de Importacion y Aduanas: {ENLACE_HOTMART}\n\n"
+            "Tags: importar de china, aduanas espana, incoterms, comercio exterior"
+        ),
     )
 
     datos.setdefault(
         "tiktok_caption",
-        "Evita sobrecostes al importar de China #importacion #aduanas",
+        "Evita sobrecostes al importar de China #importardechina #aduanas",
     )
     datos.setdefault(
         "ig_reel_caption",
         (
             f"{datos['titulo']}\n\n"
-            "Comenta ADUANA y te paso la guia completa por privado.\n"
-            "#comercioexterior #importacion #aduanas #logistica"
+            "Guarda este video antes de pagar a tu proveedor.\n"
+            "Comenta ADUANA y te envio la guia completa por privado.\n"
+            "#comercioexterior #importardechina #aduanas #logistica"
         ),
     )
 
     if not isinstance(datos.get("ig_post"), dict):
         datos["ig_post"] = {}
     datos["ig_post"].setdefault("titular", datos["titulo"].upper())
-    datos["ig_post"].setdefault("subtitulo", "Revisa esto antes de embarcar:")
+    datos["ig_post"].setdefault("subtitulo", "Compara antes de transferir:")
+    datos["ig_post"].setdefault(
+        "error_novato",
+        "Pagar en CIF sin desglose de gastos portuarios ni revisar partida TARIC.",
+    )
+    datos["ig_post"].setdefault(
+        "metodo_cifdef",
+        "Negociar FOB, validar factura y calcular IVA + arancel antes de embarcar.",
+    )
     datos["ig_post"].setdefault(
         "puntos",
         [
@@ -268,21 +316,24 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
     )
     datos["linkedin_carrusel"].setdefault(
         "portada_subtitulo",
-        "Protocolo operativo CIFDEF para importadores",
+        "Protocolo ejecutivo CIFDEF para operaciones de comercio exterior",
     )
     if not isinstance(datos["linkedin_carrusel"].get("slides"), list):
         datos["linkedin_carrusel"]["slides"] = [
             {
-                "titulo": "01. EL PUNTO CRITICO",
-                "texto": "Los sobrecostes aparecen por falta de control previo.",
+                "titulo": "01. DIAGNOSTICO DE RIESGO",
+                "kpi": "HASTA +38% DE SOBRECOSTE",
+                "texto": "Los sobrecostes aparecen por delegar el control logistico en origen.",
             },
             {
                 "titulo": "02. IMPACTO EN MARGEN",
-                "texto": "Cada dia de demora en puerto reduce tu rentabilidad.",
+                "kpi": "120-180 EUR / DIA EN PUERTO",
+                "texto": "Cada dia de retencion aduanera erode el margen neto de la operacion.",
             },
             {
-                "titulo": "03. PROTOCOLO CIFDEF",
-                "texto": "Valida documentos e Incoterms antes de pagar.",
+                "titulo": "03. PROTOCOLO OPERATIVO",
+                "kpi": "CONTROL TOTAL EN ORIGEN",
+                "texto": "Valida Incoterms, partida TARIC y certificados antes del embarque.",
             },
         ]
 
@@ -292,7 +343,8 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
             f"{datos['titulo']}\n\n"
             "En comercio exterior, anticiparse en origen ahorra miles de euros "
             "en retenciones y demoras portuarias.\n\n"
-            f"Guia operativa completa aqui: {ENLACE_HOTMART}"
+            f"Guia operativa completa y plantillas aqui: {ENLACE_HOTMART}\n\n"
+            "#ComercioExterior #LogisticaInternacional #Importacion"
         ),
     )
 
@@ -305,17 +357,22 @@ def normalizar_datos_ia(datos: dict, tema: str) -> dict:
 def generar_contenido_ia(api_key: str, tema: str) -> dict:
     modelos = obtener_modelos_groq(api_key)
     prompt = f"""
-Eres un editor viral de TikTok/Reels y director de CIFDEF (importaciones y aduanas).
+Eres director creativo de contenidos virales y estratega SEO de CIFDEF (importaciones y aduanas).
 Tema de hoy: "{tema}"
-Producto a vender (Guia Practica de Importacion y Aduanas - 17 EUR): {ENLACE_HOTMART}
+Producto a vender (Guia Operativa Importacion y Aduanas - 17 EUR): {ENLACE_HOTMART}
 
-Crea un guion ULTRA DINAMICO de 8 micro-escenas cortas (9 a 13 palabras por escena) con cifras reales en euros, ritmo agresivo que enganche en el segundo 1 y cierre invitando a comentar ADUANA.
+Genera un paquete omnicanal ULTRA DINAMICO, enfocado a retencion, SEO y conversion.
+El guion de video tiene 8 micro-escenas de 9 a 12 palabras con cifras reales en euros y cierre en bucle invitando a comentar ADUANA.
 Devuelve SOLO un JSON valido sin markdown:
 {{
-  "titulo": "Titulo directo con gancho (max 65 caracteres)",
-  "descripcion": "Resumen practico de 2 lineas",
+  "titulo": "Titulo SEO de alto CTR (max 65 caracteres)",
+  "descripcion": "Resumen practico de 2 lineas con palabras clave de importacion",
   "hook_visual": "TITULAR DE CHOQUE EN 4-5 PALABRAS MAYUSCULAS",
-  "dato_cifra": "-1.850 EUR EN PUERTO",
+  "dato_cifra": "-2.100 EUR EN PUERTO",
+  "comp_mal_label": "Sin Control (CIF)",
+  "comp_mal_valor": "3.400 EUR",
+  "comp_bien_label": "Con Guia CIFDEF",
+  "comp_bien_valor": "1.300 EUR",
   "escenas": [
     {{
       "narration": "Gancho brutal de 10-12 palabras sobre dinero perdido o trampa",
@@ -348,12 +405,12 @@ Devuelve SOLO un JSON valido sin markdown:
       "pexels_query": "warehouse worker tablet"
     }},
     {{
-      "narration": "Prueba de valor: tienes todo el sistema listo (10-12 palabras)",
-      "dato_pantalla": "GUIA PASO A PASO",
+      "narration": "Prueba de valor: tienes todo el sistema listo en la guia",
+      "dato_pantalla": "GUIA + PLANTILLAS 17 EUR",
       "pexels_query": "port terminal sunset"
     }},
     {{
-      "narration": "Comenta la palabra ADUANA y te la mando por privado",
+      "narration": "Comenta ADUANA ahora y te la envio antes de que pierdas dinero",
       "dato_pantalla": "COMENTA ADUANA",
       "pexels_query": "cargo plane airport"
     }}
@@ -365,16 +422,18 @@ Devuelve SOLO un JSON valido sin markdown:
     "international trade logistics"
   ],
   "youtube_seo": {{
-    "title": "Titulo SEO con #Shorts (max 85 caracteres)",
-    "description": "Descripcion SEO corta con enlace {ENLACE_HOTMART}"
+    "title": "Titulo SEO buscable con #Shorts (max 82 caracteres)",
+    "description": "Descripcion SEO con palabras clave + enlace directo {ENLACE_HOTMART}"
   }},
-  "tiktok_caption": "Gancho corto con 2 hashtags (MENOS DE 80 CARACTERES)",
-  "ig_reel_caption": "Copy directo con 3 puntos clave + Comenta ADUANA y te envio la guia + hashtags",
+  "tiktok_caption": "Gancho corto con 2 hashtags (ESTRICTAMENTE MENOS DE 80 CARACTERES)",
+  "ig_reel_caption": "Copy viral para guardar + Comenta ADUANA y te paso la guia + hashtags SEO",
   "ig_post": {{
-    "titular": "TITULAR CORTO EN MAYUSCULAS (MAX 7 PALABRAS)",
-    "subtitulo": "Frase explicativa breve",
+    "titular": "TITULAR DE INFOGRAFIA EN MAYUSCULAS (MAX 7 PALABRAS)",
+    "subtitulo": "Guarda esta comparativa antes de importar:",
+    "error_novato": "Frase corta sobre el error caro que comete la mayoria",
+    "metodo_cifdef": "Frase corta sobre como lo resuelve el metodo CIFDEF",
     "puntos": [
-      "1. Primer punto accionable claro",
+      "1. Primer punto accionable con cifra",
       "2. Segundo punto accionable claro",
       "3. Tercer punto accionable claro"
     ],
@@ -382,32 +441,32 @@ Devuelve SOLO un JSON valido sin markdown:
   }},
   "linkedin_carrusel": {{
     "portada_titulo": "TITULO B2B DE ALTO IMPACTO",
-    "portada_subtitulo": "Subtitulo profesional para importadores",
+    "portada_subtitulo": "Protocolo ejecutivo para responsables de compras e importadores",
     "slides": [
-      {{"titulo": "01. EL PROBLEMA", "texto": "Explicacion de 25-35 palabras."}},
-      {{"titulo": "02. EL IMPACTO", "texto": "Explicacion de 25-35 palabras."}},
-      {{"titulo": "03. LA SOLUCION", "texto": "Explicacion de 25-35 palabras."}}
+      {{"titulo": "01. EL RIESGO OCULTO", "kpi": "+35% SOBRECOSTE", "texto": "Explicacion ejecutiva de 22-30 palabras."}},
+      {{"titulo": "02. IMPACTO EN CAJA", "kpi": "150 EUR/DIA DEMORA", "texto": "Explicacion ejecutiva de 22-30 palabras."}},
+      {{"titulo": "03. PROTOCOLO CIFDEF", "kpi": "CONTROL EN ORIGEN", "texto": "Explicacion ejecutiva de 22-30 palabras."}}
     ]
   }},
-  "linkedin_story": "Post narrativo B2B de 3 parrafos cortos y enlace {ENLACE_HOTMART}",
+  "linkedin_story": "Post ejecutivo B2B con gancho, 3 puntos clave y enlace {ENLACE_HOTMART}",
   "pinterest_pins": [
     {{
-      "title": "Titulo SEO Pin 1",
-      "description": "Descripcion SEO sobre importacion y aduanas.",
+      "title": "Como importar de China a Espana sin sobrecostes en aduanas",
+      "description": "Guia practica de comercio exterior: calcula aranceles, IVA, Incoterms FOB y evita retenciones aduaneras antes de pagar a tu proveedor.",
       "overlay_titulo": "EVITA SOBRECOSTES EN ADUANAS",
-      "overlay_sub": "Guia practica de importacion"
+      "overlay_sub": "Guia practica de importacion CIFDEF"
     }},
     {{
-      "title": "Titulo SEO Pin 2",
-      "description": "Descripcion SEO sobre Incoterms y contenedores.",
-      "overlay_titulo": "IMPORTA SIN BLOQUEOS NI MULTAS",
-      "overlay_sub": "Checklist de comercio exterior"
+      "title": "Checklist de importacion y documentos aduaneros obligatorios",
+      "description": "Revisa factura comercial, packing list, codigo TARIC y marcado CE paso a paso para importar mercancia sin bloqueos en puerto.",
+      "overlay_titulo": "CHECKLIST ANTES DE IMPORTAR",
+      "overlay_sub": "3 pasos para pasar aduana sin multas"
     }},
     {{
-      "title": "Titulo SEO Pin 3",
-      "description": "Descripcion SEO sobre proveedores y aranceles.",
-      "overlay_titulo": "DOMINA TUS IMPORTACIONES",
-      "overlay_sub": "Manual operativo CIFDEF"
+      "title": "FOB vs CIF: como ahorrar hasta 2.000 EUR al importar contenedores",
+      "description": "Descubre la diferencia real entre comprar FOB y CIF en Alibaba y controla los gastos portuarios en destino con nuestra plantilla.",
+      "overlay_titulo": "AHORRA EN CADA IMPORTACION",
+      "overlay_sub": "Calcula tu coste real puesto en almacen"
     }}
   ]
 }}
@@ -415,7 +474,7 @@ Devuelve SOLO un JSON valido sin markdown:
 
     for modelo in modelos:
         try:
-            log.info(f"Generando guion viral y copies con {modelo}...")
+            log.info(f"Generando guion viral y copies SEO con {modelo}...")
             resp = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={
@@ -432,7 +491,7 @@ Devuelve SOLO un JSON valido sin markdown:
                         {"role": "user", "content": prompt},
                     ],
                     "temperature": 0.78,
-                    "max_tokens": 3400,
+                    "max_tokens": 3600,
                 },
                 timeout=60,
             )
@@ -661,107 +720,207 @@ def envolver_texto(
 
 
 def fabricar_pines(datos: dict, fotos: list[str]) -> None:
+    """Genera 3 Pines SEO con 3 disenos editoriales distintos (1000x1500)."""
     os.makedirs("pines", exist_ok=True)
     pines_meta = datos.get("pinterest_pins", [])
+    ig_puntos = datos.get("ig_post", {}).get("puntos") or [
+        "1. Exige Incoterm FOB para controlar el flete.",
+        "2. Verifica partida TARIC antes del embarque.",
+        "3. Revisa factura comercial y Packing List.",
+    ]
+
     for idx in range(3):
         info = pines_meta[idx] if idx < len(pines_meta) else {}
         tit = (info.get("overlay_titulo") or "EVITA SOBRECOSTES EN ADUANAS").upper()
         sub = info.get("overlay_sub") or "Guia practica de importacion CIFDEF"
 
         base = ajustar_imagen_fondo(fotos[idx % len(fotos)], 1000, 1500)
-        overlay = Image.new("RGBA", (1000, 1500), (8, 16, 30, 145))
+        overlay = Image.new("RGBA", (1000, 1500), (8, 15, 28, 175))
         comp = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
         draw = ImageDraw.Draw(comp)
 
-        draw.rounded_rectangle([(60, 60), (340, 130)], radius=16, fill=(212, 168, 56))
+        # Cabecera comun de marca
+        draw.rounded_rectangle([(60, 60), (360, 128)], radius=16, fill=(212, 168, 56))
         draw.text(
-            (95, 76), "CIFDEF PRO", fill=(12, 20, 35), font=cargar_fuente(34, True)
+            (92, 75), "CIFDEF | GUIA", fill=(12, 20, 35), font=cargar_fuente(32, True)
         )
 
-        f_tit = cargar_fuente(66, True)
-        lineas = envolver_texto(draw, tit, f_tit, 860)
-        y = 520
-        for linea in lineas:
-            draw.text((70, y), linea, fill=(255, 255, 255), font=f_tit)
-            y += 84
+        if idx == 1:
+            # Diseno Pin 2: Checklist Guardable de 3 pasos (alto CTR en Pinterest)
+            f_tit = cargar_fuente(58, True)
+            y = 195
+            for linea in envolver_texto(draw, tit, f_tit, 880)[:3]:
+                draw.text((60, y), linea, fill=(255, 255, 255), font=f_tit)
+                y += 72
+            y += 30
+            f_pt = cargar_fuente(34, True)
+            for p_txt in ig_puntos[:3]:
+                draw.rounded_rectangle(
+                    [(60, y), (940, y + 185)],
+                    radius=22,
+                    fill=(18, 30, 52),
+                    outline=(212, 168, 56),
+                    width=2,
+                )
+                py = y + 32
+                for lp in envolver_texto(draw, p_txt, f_pt, 810)[:3]:
+                    draw.text((95, py), lp, fill=(248, 250, 252), font=f_pt)
+                    py += 44
+                y += 215
+        elif idx == 2:
+            # Diseno Pin 3: Comparativa visual de ahorro en euros
+            f_tit = cargar_fuente(58, True)
+            y = 200
+            for linea in envolver_texto(draw, tit, f_tit, 880)[:3]:
+                draw.text((60, y), linea, fill=(255, 255, 255), font=f_tit)
+                y += 72
+            y += 40
+            draw.rounded_rectangle(
+                [(60, y), (940, y + 230)], radius=24, fill=(65, 20, 28)
+            )
+            draw.text(
+                (95, y + 30),
+                "SIN CONTROL EN ORIGEN:",
+                fill=(252, 165, 165),
+                font=cargar_fuente(30, True),
+            )
+            draw.text(
+                (95, y + 85),
+                datos.get("comp_mal_valor", "3.400 EUR"),
+                fill=(255, 255, 255),
+                font=cargar_fuente(66, True),
+            )
+            y += 265
+            draw.rounded_rectangle(
+                [(60, y), (940, y + 230)], radius=24, fill=(16, 62, 48)
+            )
+            draw.text(
+                (95, y + 30),
+                "CON PROTOCOLO CIFDEF:",
+                fill=(110, 231, 183),
+                font=cargar_fuente(30, True),
+            )
+            draw.text(
+                (95, y + 85),
+                datos.get("comp_bien_valor", "1.300 EUR"),
+                fill=(255, 255, 255),
+                font=cargar_fuente(66, True),
+            )
+        else:
+            # Diseno Pin 1: Portada Editorial Hero
+            f_tit = cargar_fuente(68, True)
+            y = 480
+            for linea in envolver_texto(draw, tit, f_tit, 870)[:4]:
+                draw.text((65, y), linea, fill=(255, 255, 255), font=f_tit)
+                y += 86
+            draw.rectangle([(65, y + 20), (300, y + 32)], fill=(212, 168, 56))
+            f_sub = cargar_fuente(38, False)
+            for linea in envolver_texto(draw, sub, f_sub, 870)[:3]:
+                y += 55
+                draw.text((65, y), linea, fill=(225, 232, 240), font=f_sub)
 
-        draw.rectangle([(70, y + 18), (290, y + 28)], fill=(212, 168, 56))
-        f_sub = cargar_fuente(38, False)
-        for linea in envolver_texto(draw, sub, f_sub, 860):
-            y += 52
-            draw.text((70, y), linea, fill=(225, 232, 240), font=f_sub)
-
-        draw.rounded_rectangle([(70, 1280), (930, 1390)], radius=24, fill=(212, 168, 56))
+        draw.rounded_rectangle([(60, 1290), (940, 1405)], radius=24, fill=(212, 168, 56))
         draw.text(
-            (225, 1312),
-            "DESCARGAR GUIA COMPLETA ->",
+            (195, 1326),
+            "DESCARGAR GUIA OPERATIVA ->",
             fill=(12, 20, 35),
             font=cargar_fuente(36, True),
         )
 
         comp.save(f"pines/pin_{idx+1}.jpg", quality=92)
-        log.info(f"Pin {idx+1} generado con foto real unica.")
+        log.info(f"Pin SEO {idx+1} generado con diseno nativo.")
 
 
 def fabricar_post_ig(datos: dict, foto: str) -> None:
+    """Infografia editorial VS para maximizar guardados en Instagram Feed."""
     ig = datos.get("ig_post", {})
     titular = (ig.get("titular") or "3 ERRORES QUE BLOQUEAN TU IMPORTACION").upper()
-    subtitulo = ig.get("subtitulo") or "Revisa esto antes de pagar a tu proveedor:"
-    puntos = ig.get("puntos") or [
-        "1. Comprar en CIF sin conocer los gastos en destino.",
-        "2. No revisar la partida arancelaria antes del embarque.",
-        "3. Enviar mercancia sin certificado CE ni factura correcta.",
-    ]
+    subtitulo = ig.get("subtitulo") or "Guarda esta comparativa antes de pagar:"
+    err_txt = ig.get("error_novato") or "Comprar CIF sin calcular gastos en puerto."
+    ok_txt = ig.get("metodo_cifdef") or "Exigir FOB y revisar factura y TARIC antes."
 
     base = ajustar_imagen_fondo(foto, 1080, 1350)
-    overlay = Image.new("RGBA", (1080, 1350), (10, 18, 34, 185))
+    overlay = Image.new("RGBA", (1080, 1350), (10, 17, 32, 195))
     comp = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
     draw = ImageDraw.Draw(comp)
 
-    draw.rounded_rectangle([(65, 60), (330, 125)], radius=14, fill=(212, 168, 56))
+    draw.rounded_rectangle([(65, 58), (345, 120)], radius=14, fill=(212, 168, 56))
     draw.text(
-        (95, 75), "CIFDEF | GUIA", fill=(10, 18, 34), font=cargar_fuente(30, True)
+        (92, 72), "CIFDEF | ANALISIS", fill=(10, 17, 32), font=cargar_fuente(28, True)
+    )
+    draw.text(
+        (735, 74), "GUARDAR POST 📌", fill=(212, 168, 56), font=cargar_fuente(28, True)
     )
 
-    f_tit = cargar_fuente(58, True)
-    y = 190
-    for linea in envolver_texto(draw, titular, f_tit, 950):
+    f_tit = cargar_fuente(56, True)
+    y = 175
+    for linea in envolver_texto(draw, titular, f_tit, 950)[:3]:
         draw.text((65, y), linea, fill=(255, 255, 255), font=f_tit)
-        y += 74
+        y += 70
 
-    f_sub = cargar_fuente(34, False)
-    y += 15
-    for linea in envolver_texto(draw, subtitulo, f_sub, 950):
+    f_sub = cargar_fuente(33, False)
+    y += 12
+    for linea in envolver_texto(draw, subtitulo, f_sub, 950)[:2]:
         draw.text((65, y), linea, fill=(212, 168, 56), font=f_sub)
-        y += 46
+        y += 44
 
-    y += 35
-    f_punto = cargar_fuente(34, True)
-    for punto in puntos[:3]:
-        draw.rounded_rectangle(
-            [(65, y), (1015, y + 155)], radius=20, fill=(22, 35, 60)
-        )
-        py = y + 28
-        for l_p in envolver_texto(draw, punto, f_punto, 880):
-            draw.text((95, py), l_p, fill=(248, 250, 252), font=f_punto)
-            py += 44
-        y += 180
+    # Tarjeta Roja: Lo que hace el 90%
+    y += 30
+    draw.rounded_rectangle(
+        [(65, y), (1015, y + 290)],
+        radius=24,
+        fill=(55, 20, 28),
+        outline=(239, 68, 68),
+        width=3,
+    )
+    draw.text(
+        (100, y + 28),
+        "❌ LO QUE HACE EL 90% (PIERDE MARGEN)",
+        fill=(252, 165, 165),
+        font=cargar_fuente(30, True),
+    )
+    py = y + 85
+    f_box = cargar_fuente(35, True)
+    for l_err in envolver_texto(draw, err_txt, f_box, 880)[:3]:
+        draw.text((100, py), l_err, fill=(255, 255, 255), font=f_box)
+        py += 48
+
+    # Tarjeta Verde/Dorada: Protocolo CIFDEF
+    y += 325
+    draw.rounded_rectangle(
+        [(65, y), (1015, y + 290)],
+        radius=24,
+        fill=(16, 52, 44),
+        outline=(52, 211, 153),
+        width=3,
+    )
+    draw.text(
+        (100, y + 28),
+        "✅ PROTOCOLO CIFDEF (CONTROLA TODO)",
+        fill=(110, 231, 183),
+        font=cargar_fuente(30, True),
+    )
+    py = y + 85
+    for l_ok in envolver_texto(draw, ok_txt, f_box, 880)[:3]:
+        draw.text((100, py), l_ok, fill=(255, 255, 255), font=f_box)
+        py += 48
 
     draw.rounded_rectangle(
-        [(65, 1170), (1015, 1265)], radius=20, fill=(212, 168, 56)
+        [(65, 1175), (1015, 1270)], radius=20, fill=(212, 168, 56)
     )
     draw.text(
-        (145, 1198),
+        (145, 1204),
         'COMENTA "ADUANA" Y TE ENVIO LA GUIA',
-        fill=(10, 18, 34),
+        fill=(10, 17, 32),
         font=cargar_fuente(33, True),
     )
 
     comp.save("ig_post_estatico.jpg", quality=93)
-    log.info("Post estatico IG generado (1080x1350).")
+    log.info("Infografia comparativa IG generada (1080x1350).")
 
 
 def fabricar_pdf_linkedin(datos: dict, fotos: list[str]) -> None:
+    """Carrusel PDF B2B ejecutivo de 6 diapositivas con KPIs."""
     car = datos.get("linkedin_carrusel", {})
     p_tit = (
         car.get("portada_titulo")
@@ -769,95 +928,163 @@ def fabricar_pdf_linkedin(datos: dict, fotos: list[str]) -> None:
     ).upper()
     p_sub = (
         car.get("portada_subtitulo")
-        or "Protocolo operativo CIFDEF para evitar sobrecostes"
+        or "Protocolo ejecutivo CIFDEF para operaciones internacionales"
     )
     slides_data = car.get("slides") or []
+    puntos_check = datos.get("ig_post", {}).get("puntos") or [
+        "1. Validar Incoterm FOB/FCA antes de emitir pago.",
+        "2. Confirmar partida arancelaria TARIC y certificados.",
+        "3. Auditar factura comercial y Packing List.",
+    ]
 
     paginas = []
 
+    # Slide 1: Portada
     base0 = ajustar_imagen_fondo(fotos[0], 1080, 1350)
-    ov0 = Image.new("RGBA", (1080, 1350), (12, 22, 40, 195))
+    ov0 = Image.new("RGBA", (1080, 1350), (11, 20, 38, 200))
     s0 = Image.alpha_composite(base0.convert("RGBA"), ov0).convert("RGB")
     d0 = ImageDraw.Draw(s0)
-    d0.rounded_rectangle([(70, 75), (360, 140)], radius=14, fill=(212, 168, 56))
+    d0.rounded_rectangle([(70, 75), (380, 140)], radius=14, fill=(212, 168, 56))
     d0.text(
-        (100, 90), "CIFDEF B2B", fill=(12, 22, 40), font=cargar_fuente(32, True)
+        (100, 90), "CIFDEF | B2B", fill=(11, 20, 38), font=cargar_fuente(32, True)
     )
-    y = 380
-    f_pt = cargar_fuente(64, True)
-    for l in envolver_texto(d0, p_tit, f_pt, 940):
+    d0.text(
+        (910, 92), "01 / 06", fill=(212, 168, 56), font=cargar_fuente(28, True)
+    )
+    y = 350
+    f_pt = cargar_fuente(62, True)
+    for l in envolver_texto(d0, p_tit, f_pt, 940)[:4]:
         d0.text((70, y), l, fill=(255, 255, 255), font=f_pt)
-        y += 82
+        y += 80
     d0.rectangle([(70, y + 20), (310, y + 32)], fill=(212, 168, 56))
     y += 65
-    f_ps = cargar_fuente(36, False)
-    for l in envolver_texto(d0, p_sub, f_ps, 940):
+    f_ps = cargar_fuente(35, False)
+    for l in envolver_texto(d0, p_sub, f_ps, 940)[:3]:
         d0.text((70, y), l, fill=(220, 228, 238), font=f_ps)
         y += 48
     d0.text(
         (70, 1210),
-        "Desliza para ver el protocolo completo ->",
+        "Desliza para ver el analisis operativo ->",
         fill=(212, 168, 56),
         font=cargar_fuente(34, True),
     )
     paginas.append(s0)
 
-    total_sl = max(len(slides_data[:3]), 1)
+    # Slides 2, 3, 4: Desarrollo con KPI destacado
     for i, sl in enumerate(slides_data[:3]):
-        s = Image.new("RGB", (1080, 1350), (15, 25, 45))
+        s = Image.new("RGB", (1080, 1350), (14, 24, 44))
         d = ImageDraw.Draw(s)
         d.rectangle([(0, 0), (1080, 18)], fill=(212, 168, 56))
         d.text(
             (75, 85),
-            f"CIFDEF | PASO {i+1} DE {total_sl}",
+            f"CIFDEF | ANALISIS OPERATIVO",
             fill=(212, 168, 56),
             font=cargar_fuente(28, True),
         )
-        y = 220
-        f_st = cargar_fuente(54, True)
-        for l in envolver_texto(d, (sl.get("titulo") or "").upper(), f_st, 930):
+        d.text(
+            (910, 85),
+            f"0{i+2} / 06",
+            fill=(148, 163, 184),
+            font=cargar_fuente(28, True),
+        )
+        y = 200
+        f_st = cargar_fuente(52, True)
+        for l in envolver_texto(d, (sl.get("titulo") or "").upper(), f_st, 930)[:2]:
             d.text((75, y), l, fill=(255, 255, 255), font=f_st)
-            y += 70
-        d.rectangle([(75, y + 20), (260, y + 30)], fill=(212, 168, 56))
-        y += 85
-        f_tx = cargar_fuente(40, False)
-        for l in envolver_texto(d, sl.get("texto") or "", f_tx, 930):
+            y += 68
+
+        kpi = (sl.get("kpi") or "IMPACTO DIRECTO EN MARGEN").upper()
+        d.rounded_rectangle(
+            [(75, y + 25), (1005, y + 115)], radius=18, fill=(26, 42, 72)
+        )
+        d.text(
+            (105, y + 50),
+            f"DATO CLAVE: {kpi}",
+            fill=(255, 215, 64),
+            font=cargar_fuente(32, True),
+        )
+
+        y += 165
+        f_tx = cargar_fuente(39, False)
+        for l in envolver_texto(d, sl.get("texto") or "", f_tx, 930)[:6]:
             d.text((75, y), l, fill=(230, 236, 245), font=f_tx)
             y += 58
-        pie_linkedin = "CIFDEF Logistics - Comercio Exterior y Aduanas"
+
         d.text(
             (75, 1230),
-            pie_linkedin,
+            "CIFDEF Logistics - Comercio Exterior y Aduanas",
             fill=(148, 163, 184),
             font=cargar_fuente(26, False),
         )
         paginas.append(s)
 
-    sc = Image.new("RGB", (1080, 1350), (12, 22, 40))
+    # Slide 5: Checklist Ejecutivo
+    s5 = Image.new("RGB", (1080, 1350), (14, 24, 44))
+    d5 = ImageDraw.Draw(s5)
+    d5.rectangle([(0, 0), (1080, 18)], fill=(212, 168, 56))
+    d5.text(
+        (75, 85),
+        "CHECKLIST DE CONTROL PREVIO",
+        fill=(212, 168, 56),
+        font=cargar_fuente(28, True),
+    )
+    d5.text(
+        (910, 85), "05 / 06", fill=(148, 163, 184), font=cargar_fuente(28, True)
+    )
+    y = 210
+    for pt in puntos_check[:3]:
+        d5.rounded_rectangle(
+            [(75, y), (1005, y + 210)], radius=22, fill=(22, 36, 62)
+        )
+        py = y + 38
+        for lp in envolver_texto(d5, pt, cargar_fuente(36, True), 860)[:3]:
+            d5.text((110, py), lp, fill=(255, 255, 255), font=cargar_fuente(36, True))
+            py += 48
+        y += 245
+    paginas.append(s5)
+
+    # Slide 6: Cierre Conversion
+    sc = Image.new("RGB", (1080, 1350), (11, 20, 38))
     dc = ImageDraw.Draw(sc)
+    dc.text(
+        (910, 85), "06 / 06", fill=(212, 168, 56), font=cargar_fuente(28, True)
+    )
     dc.rounded_rectangle(
-        [(75, 260), (1005, 980)], radius=28, fill=(22, 36, 62)
+        [(75, 240), (1005, 1020)], radius=28, fill=(22, 36, 62)
     )
     dc.text(
-        (125, 330),
-        "QUIERES EVITAR RETENCIONES Y SOBRECOSTES?",
+        (125, 310),
+        "BLINDA TUS IMPORTACIONES HOY",
         fill=(212, 168, 56),
         font=cargar_fuente(30, True),
     )
-    y = 420
+    y = 400
     f_cta = cargar_fuente(48, True)
-    texto_cta = "Accede a la Guia Operativa Completa de Importacion CIFDEF"
-    for l in envolver_texto(dc, texto_cta, f_cta, 830):
+    for l in envolver_texto(
+        dc, "Guia Operativa de Importacion y Aduanas + Plantillas", f_cta, 830
+    ):
         dc.text((125, y), l, fill=(255, 255, 255), font=f_cta)
         y += 64
-    dc.rounded_rectangle(
-        [(125, 770), (955, 875)], radius=20, fill=(212, 168, 56)
+    dc.text(
+        (125, y + 25),
+        "✓ Calculadora de aranceles e IVA",
+        fill=(226, 232, 240),
+        font=cargar_fuente(32, False),
     )
     dc.text(
-        (210, 804),
-        "ENLACE EN EL POST DE LINKEDIN",
-        fill=(12, 22, 40),
-        font=cargar_fuente(34, True),
+        (125, y + 75),
+        "✓ Protocolo anti-sobrecostes CIF / FOB",
+        fill=(226, 232, 240),
+        font=cargar_fuente(32, False),
+    )
+    dc.rounded_rectangle(
+        [(125, 820), (955, 925)], radius=20, fill=(212, 168, 56)
+    )
+    dc.text(
+        (195, 854),
+        "ACCEDE DESDE EL ENLACE DEL POST",
+        fill=(11, 20, 38),
+        font=cargar_fuente(33, True),
     )
     paginas.append(sc)
 
@@ -867,10 +1094,12 @@ def fabricar_pdf_linkedin(datos: dict, fotos: list[str]) -> None:
         append_images=paginas[1:],
         resolution=150.0,
     )
-    log.info("PDF LinkedIn generado (5 diapositivas).")
+    log.info("PDF LinkedIn ejecutivo generado (6 diapositivas).")
 
 
-async def _tts_async(texto: str, ruta_mp3: str, voz: str, rate: str, pitch: str) -> None:
+async def _tts_async(
+    texto: str, ruta_mp3: str, voz: str, rate: str, pitch: str
+) -> None:
     comunicador = edge_tts.Communicate(texto, voice=voz, rate=rate, pitch=pitch)
     await comunicador.save(ruta_mp3)
 
@@ -878,7 +1107,7 @@ async def _tts_async(texto: str, ruta_mp3: str, voz: str, rate: str, pitch: str)
 def sintetizar_voz_blindada(texto: str, ruta_mp3: str) -> None:
     intentos = [
         ("es-ES-AlvaroNeural", "+18%", "+2Hz"),
-        ("es-ES-AlvaroNeural", "+15%", "+0Hz"),
+        ("es-ES-AlvaroNeural", "+14%", "+0Hz"),
         ("es-ES-ElviraNeural", "+15%", "+0Hz"),
     ]
     for voz, rate, pitch in intentos:
@@ -889,7 +1118,6 @@ def sintetizar_voz_blindada(texto: str, ruta_mp3: str) -> None:
         except Exception as e:
             log.warning(f"Reintentando TTS ({voz}): {e}")
 
-    log.warning("TTS no disponible; generando pista de audio de respaldo.")
     subprocess.run(
         [
             "ffmpeg",
@@ -912,168 +1140,290 @@ def sintetizar_voz_blindada(texto: str, ruta_mp3: str) -> None:
     )
 
 
-def trocear_palabras_dinamicas(texto: str, duracion_total: float) -> list[tuple[list[str], float, float]]:
-    """Divide la locucion en golpes de 3 palabras sincronizados por longitud."""
+def generar_cama_sonora_wav(duracion_seg: float, ruta_wav: str) -> bool:
+    """Sintetiza impacto grave inicial + pulso ambiental sutil sin red."""
+    try:
+        sr = 24000
+        n = int(max(duracion_seg, 1.0) * sr)
+        t = np.linspace(0, duracion_seg, n, endpoint=False)
+
+        # Acorde ambiental grave (Do menor / Sol) muy suave
+        pad = (
+            0.35 * np.sin(2 * np.pi * 65.41 * t)
+            + 0.25 * np.sin(2 * np.pi * 98.00 * t)
+            + 0.20 * np.sin(2 * np.pi * 130.81 * t)
+        )
+        # Pulso ritmico sutil cada 0.52s
+        pulso = 0.5 + 0.5 * np.sin(2 * np.pi * 1.92 * t)
+        senal = pad * (0.4 + 0.6 * pulso) * 0.045
+
+        # Golpe grave de atencion en los primeros 0.35s
+        n_hit = min(int(0.35 * sr), n)
+        th = np.linspace(0, 0.35, n_hit, endpoint=False)
+        freq_sweep = 110.0 * np.exp(-6.0 * th) + 38.0
+        hit = np.sin(2 * np.pi * freq_sweep * th) * np.exp(-7.5 * th) * 0.22
+        senal[:n_hit] += hit
+
+        # Fade out final de 0.4s
+        n_fade = min(int(0.4 * sr), n)
+        senal[-n_fade:] *= np.linspace(1.0, 0.0, n_fade)
+
+        pcm = np.clip(senal * 32767, -32768, 32767).astype(np.int16)
+        with wave.open(ruta_wav, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        return True
+    except Exception as e:
+        log.warning(f"No se pudo generar cama sonora ({e}), usando solo voz.")
+        return False
+
+
+def trocear_karaoke_palabra_a_palabra(
+    texto: str, duracion_total: float
+) -> list[tuple[list[str], int, float, float]]:
+    """Genera estados palabra por palabra en bloques de 3 palabras."""
     palabras = [p for p in str(texto).split() if p]
     if not palabras:
-        return [(["CIFDEF"], 0.0, duracion_total)]
+        return [(["CIFDEF"], 0, 0.0, duracion_total)]
 
-    grupos = [palabras[i : i + 3] for i in range(0, len(palabras), 3)]
-    pesos = [sum(len(w) for w in g) + 2 for g in grupos]
+    pesos = [max(len(w), 2) for w in palabras]
     peso_total = max(sum(pesos), 1)
 
-    resultado = []
+    eventos = []
     t_actual = 0.0
-    for idx, grupo in enumerate(grupos):
-        if idx == len(grupos) - 1:
-            dur = max(duracion_total - t_actual, 0.25)
+    for idx_global, palabra in enumerate(palabras):
+        bloque_idx = (idx_global // 3) * 3
+        grupo = palabras[bloque_idx : bloque_idx + 3]
+        pos_en_grupo = idx_global - bloque_idx
+
+        if idx_global == len(palabras) - 1:
+            dur = max(duracion_total - t_actual, 0.16)
         else:
-            dur = max((pesos[idx] / peso_total) * duracion_total, 0.35)
-        resultado.append((grupo, t_actual, dur))
+            dur = max((pesos[idx_global] / peso_total) * duracion_total, 0.16)
+        eventos.append((grupo, pos_en_grupo, t_actual, dur))
         t_actual += dur
-    return resultado
+    return eventos
+
+
+def crear_vineta_cinematografica() -> np.ndarray:
+    """Capa RGBA precalculada para dar contraste de cine al video stock."""
+    lienzo = Image.new("RGBA", (1080, 1920), (8, 14, 26, 48))
+    draw = ImageDraw.Draw(lienzo)
+    for i in range(18):
+        alpha_top = int(165 * (1 - i / 18))
+        draw.rectangle(
+            [(0, i * 24), (1080, (i + 1) * 24)], fill=(6, 10, 20, alpha_top)
+        )
+    for i in range(28):
+        alpha_bot = int(205 * (i / 28))
+        y0 = 1040 + i * 32
+        draw.rectangle([(0, y0), (1080, y0 + 32)], fill=(6, 10, 20, alpha_bot))
+    return np.array(lienzo)
 
 
 def crear_frame_dinamico(
     palabras_grupo: list[str],
+    indice_activo: int,
     dato_superior: str,
     progreso: float,
-    es_hook: bool = False,
-    hook_titulo: str = "",
-    hook_cifra: str = "",
-    es_cta: bool = False,
+    modo_escena: str,
+    datos: dict,
 ) -> np.ndarray:
     lienzo = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
     draw = ImageDraw.Draw(lienzo)
 
-    # Sombreado superior e inferior para maxima legibilidad sobre cualquier clip
-    draw.rectangle([(0, 0), (1080, 340)], fill=(8, 12, 22, 135))
-    draw.rectangle([(0, 1020), (1080, 1920)], fill=(8, 12, 22, 155))
-
-    # Pastilla de marca superior discreta
+    # Pastilla de marca superior
     draw.rounded_rectangle(
-        [(330, 88), (750, 142)], radius=24, fill=(12, 22, 40, 220)
+        [(325, 86), (755, 140)], radius=24, fill=(10, 18, 34, 225)
     )
     draw.text(
-        (372, 101),
+        (366, 99),
         "CIFDEF | ADUANAS PRO",
-        fill=(212, 168, 56, 255),
+        fill=(255, 215, 64, 255),
         font=cargar_fuente(25, True),
     )
 
-    if es_hook:
-        # Tarjeta de Hook Explosivo en el tercio superior (0.0s - 3.0s)
+    if modo_escena == "hook":
+        hook_titulo = datos.get("hook_visual") or "NO IMPORTES SIN SABER ESTO"
+        hook_cifra = datos.get("dato_cifra") or "-2.100 EUR EN ADUANAS"
         draw.rounded_rectangle(
-            [(70, 230), (1010, 620)],
+            [(68, 220), (1012, 625)],
             radius=28,
-            fill=(15, 23, 42, 238),
+            fill=(12, 19, 36, 242),
             outline=(239, 68, 68, 255),
             width=5,
         )
         draw.rounded_rectangle(
-            [(105, 258), (470, 314)], radius=14, fill=(220, 38, 38, 255)
+            [(102, 248), (520, 304)], radius=14, fill=(220, 38, 38, 255)
         )
         draw.text(
-            (130, 271),
-            "ALERTA IMPORTADOR",
+            (126, 261),
+            "ERROR QUE CUESTA DINERO",
             fill=(255, 255, 255, 255),
-            font=cargar_fuente(26, True),
+            font=cargar_fuente(25, True),
         )
-
         f_hk = cargar_fuente(54, True)
-        y_hk = 340
-        for linea in envolver_texto(draw, hook_titulo.upper(), f_hk, 860)[:2]:
-            draw.text((105, y_hk), linea, fill=(255, 255, 255, 255), font=f_hk)
+        y_hk = 330
+        for linea in envolver_texto(draw, hook_titulo.upper(), f_hk, 865)[:2]:
+            draw.text((102, y_hk), linea, fill=(255, 255, 255, 255), font=f_hk)
             y_hk += 66
 
         draw.rounded_rectangle(
-            [(105, 505), (975, 585)], radius=18, fill=(255, 215, 64, 255)
+            [(102, 505), (978, 588)], radius=18, fill=(255, 215, 64, 255)
         )
-        bbox_c = draw.textbbox((0, 0), hook_cifra.upper(), font=cargar_fuente(42, True))
+        f_cf = cargar_fuente(42, True)
+        bbox_c = draw.textbbox((0, 0), hook_cifra.upper(), font=f_cf)
         xc = (1080 - (bbox_c[2] - bbox_c[0])) // 2
         draw.text(
-            (xc, 522),
-            hook_cifra.upper(),
-            fill=(12, 18, 32, 255),
-            font=cargar_fuente(42, True),
+            (xc, 523), hook_cifra.upper(), fill=(12, 18, 32, 255), font=f_cf
         )
 
-    elif es_cta:
-        # Vista previa visual de la Guia Operativa CIFDEF en el cierre
+    elif modo_escena == "comparativa":
+        # Grafico visual de barras comparando perdida vs ahorro
         draw.rounded_rectangle(
-            [(170, 230), (910, 660)],
-            radius=28,
-            fill=(15, 25, 45, 240),
+            [(85, 250), (995, 610)],
+            radius=26,
+            fill=(12, 20, 38, 238),
             outline=(212, 168, 56, 255),
+            width=3,
+        )
+        draw.text(
+            (125, 282),
+            "COSTE REAL DE LA OPERACION",
+            fill=(212, 168, 56, 255),
+            font=cargar_fuente(28, True),
+        )
+        lbl_mal = datos.get("comp_mal_label", "Sin Control (CIF)")
+        val_mal = datos.get("comp_mal_valor", "3.400 EUR")
+        draw.text(
+            (125, 345),
+            f"{lbl_mal}: {val_mal}",
+            fill=(252, 165, 165, 255),
+            font=cargar_fuente(30, True),
+        )
+        draw.rounded_rectangle(
+            [(125, 390), (945, 434)], radius=12, fill=(220, 38, 38, 255)
+        )
+
+        lbl_bien = datos.get("comp_bien_label", "Metodo CIFDEF")
+        val_bien = datos.get("comp_bien_valor", "1.300 EUR")
+        draw.text(
+            (125, 462),
+            f"{lbl_bien}: {val_bien}",
+            fill=(110, 231, 183, 255),
+            font=cargar_fuente(30, True),
+        )
+        draw.rounded_rectangle(
+            [(125, 508), (470, 552)], radius=12, fill=(16, 185, 129, 255)
+        )
+
+    elif modo_escena == "producto":
+        # Tarjeta 3D visual de la Guia de 17 EUR
+        draw.rounded_rectangle(
+            [(145, 225), (935, 665)],
+            radius=28,
+            fill=(14, 24, 44, 244),
+            outline=(255, 215, 64, 255),
             width=4,
         )
         draw.rounded_rectangle(
-            [(210, 265), (530, 318)], radius=12, fill=(212, 168, 56, 255)
+            [(185, 260), (625, 314)], radius=12, fill=(255, 215, 64, 255)
         )
         draw.text(
-            (232, 277),
-            "MANUAL + CHECKLIST",
-            fill=(12, 22, 40, 255),
+            (208, 272),
+            "SISTEMA + PLANTILLAS (17 EUR)",
+            fill=(12, 20, 35, 255),
             font=cargar_fuente(24, True),
         )
         draw.text(
-            (210, 345),
+            (185, 342),
             "GUIA IMPORTACION",
             fill=(255, 255, 255, 255),
             font=cargar_fuente(48, True),
         )
         draw.text(
-            (210, 405),
+            (185, 402),
             "Y ADUANAS CIFDEF",
             fill=(255, 215, 64, 255),
             font=cargar_fuente(48, True),
         )
         draw.text(
-            (210, 485),
-            "✓ Plantilla calculo aranceles e IVA",
+            (185, 482),
+            "✓ Calculadora aranceles e IVA real",
             fill=(226, 232, 240, 255),
             font=cargar_fuente(28, False),
         )
         draw.text(
-            (210, 530),
+            (185, 528),
             "✓ Clausulas anti-estafa Alibaba / CIF",
             fill=(226, 232, 240, 255),
             font=cargar_fuente(28, False),
         )
         draw.text(
-            (210, 575),
+            (185, 574),
             "✓ Checklist despacho sin retenciones",
             fill=(226, 232, 240, 255),
             font=cargar_fuente(28, False),
         )
 
+    elif modo_escena == "cta":
+        draw.rounded_rectangle(
+            [(110, 260), (970, 585)],
+            radius=28,
+            fill=(12, 20, 38, 242),
+            outline=(255, 215, 64, 255),
+            width=4,
+        )
+        draw.text(
+            (225, 305),
+            "RECIBE EL ENLACE AHORA",
+            fill=(255, 215, 64, 255),
+            font=cargar_fuente(34, True),
+        )
+        draw.rounded_rectangle(
+            [(165, 375), (915, 470)], radius=20, fill=(255, 215, 64, 255)
+        )
+        draw.text(
+            (255, 402),
+            'COMENTA "ADUANA" 👇',
+            fill=(12, 18, 32, 255),
+            font=cargar_fuente(44, True),
+        )
+        draw.text(
+            (245, 505),
+            "O accede directo en el link de la bio",
+            fill=(226, 232, 240, 255),
+            font=cargar_fuente(30, False),
+        )
+
     elif dato_superior:
-        # Pastilla de dato/cifra en escenas intermedias
         f_dato = cargar_fuente(36, True)
         txt_d = dato_superior.upper()
         bbox_d = draw.textbbox((0, 0), txt_d, font=f_dato)
-        w_d = min((bbox_d[2] - bbox_d[0]) + 70, 940)
+        w_d = min((bbox_d[2] - bbox_d[0]) + 76, 940)
         x_d = (1080 - w_d) // 2
         draw.rounded_rectangle(
-            [(x_d, 440), (x_d + w_d, 515)],
+            [(x_d, 435), (x_d + w_d, 512)],
             radius=20,
-            fill=(255, 215, 64, 245),
+            fill=(255, 215, 64, 248),
         )
         x_txt_d = (1080 - (bbox_d[2] - bbox_d[0])) // 2
-        draw.text((x_txt_d, 458), txt_d, fill=(12, 18, 32, 255), font=f_dato)
+        draw.text((x_txt_d, 454), txt_d, fill=(12, 18, 32, 255), font=f_dato)
 
-    # Subtitulos dinamicos de 3 palabras en el centro-bajo (zona de lectura natural)
-    fuente_sub = cargar_fuente(66, True)
+    # Subtitulos Karaoke palabra por palabra con pastilla activa dorada
+    fuente_sub = cargar_fuente(64, True)
     palabras_upper = [p.upper() for p in palabras_grupo]
-    espacio = 22
+    espacio = 26
     anchos = []
     for p in palabras_upper:
         bb = draw.textbbox((0, 0), p, font=fuente_sub)
         anchos.append(bb[2] - bb[0])
 
     ancho_total = sum(anchos) + espacio * max(len(palabras_upper) - 1, 0)
-    if ancho_total > 940:
-        fuente_sub = cargar_fuente(52, True)
+    if ancho_total > 900:
+        fuente_sub = cargar_fuente(50, True)
         anchos = []
         for p in palabras_upper:
             bb = draw.textbbox((0, 0), p, font=fuente_sub)
@@ -1083,21 +1433,46 @@ def crear_frame_dinamico(
     x_cursor = (1080 - ancho_total) // 2
     y_sub = 1210
 
-    # Fondo pill oscuro detras del bloque de 3 palabras
     draw.rounded_rectangle(
-        [(max(x_cursor - 34, 40), y_sub - 22), (min(x_cursor + ancho_total + 34, 1040), y_sub + 92)],
-        radius=24,
-        fill=(10, 15, 26, 215),
+        [
+            (max(x_cursor - 38, 35), y_sub - 24),
+            (min(x_cursor + ancho_total + 38, 1045), y_sub + 94),
+        ],
+        radius=26,
+        fill=(8, 13, 24, 225),
     )
 
     for idx_p, palabra in enumerate(palabras_upper):
-        color = (255, 215, 64, 255) if idx_p == len(palabras_upper) - 1 else (255, 255, 255, 255)
-        draw.text((x_cursor + 3, y_sub + 3), palabra, fill=(0, 0, 0, 255), font=fuente_sub)
-        draw.text((x_cursor, y_sub), palabra, fill=color, font=fuente_sub)
-        x_cursor += anchos[idx_p] + espacio
+        w_p = anchos[idx_p]
+        if idx_p == indice_activo:
+            draw.rounded_rectangle(
+                [(x_cursor - 12, y_sub - 10), (x_cursor + w_p + 12, y_sub + 78)],
+                radius=14,
+                fill=(255, 215, 64, 255),
+            )
+            draw.text(
+                (x_cursor, y_sub),
+                palabra,
+                fill=(10, 16, 28, 255),
+                font=fuente_sub,
+            )
+        else:
+            draw.text(
+                (x_cursor + 3, y_sub + 3),
+                palabra,
+                fill=(0, 0, 0, 255),
+                font=fuente_sub,
+            )
+            draw.text(
+                (x_cursor, y_sub),
+                palabra,
+                fill=(255, 255, 255, 255),
+                font=fuente_sub,
+            )
+        x_cursor += w_p + espacio
 
-    # Barra de progreso dorada inferior
-    draw.rectangle([(0, 1906), (1080, 1920)], fill=(30, 41, 59, 200))
+    # Barra de progreso inferior
+    draw.rectangle([(0, 1906), (1080, 1920)], fill=(30, 41, 59, 210))
     draw.rectangle(
         [(0, 1906), (int(1080 * progreso), 1920)], fill=(255, 215, 64, 255)
     )
@@ -1106,15 +1481,14 @@ def crear_frame_dinamico(
 
 
 def renderizar_video(datos: dict, pexels_key: str, historial: dict) -> None:
-    log.info("Renderizando MP4 dinamico (8 cortes + subtitulos palabra por palabra)...")
+    log.info("Renderizando MP4 dinamico (8 cortes + karaoke + cama sonora)...")
     escenas = datos.get("escenas", [])
-    hook_titulo = datos.get("hook_visual") or "NO IMPORTES SIN SABER ESTO"
-    hook_cifra = datos.get("dato_cifra") or "-1.850 EUR EN ADUANAS"
-
     clips_finales = []
     recursos_abiertos = []
     archivos_limpiar = []
     usados_sesion = set()
+
+    vineta_np = crear_vineta_cinematografica()
 
     try:
         total_esc = max(len(escenas), 1)
@@ -1129,7 +1503,7 @@ def renderizar_video(datos: dict, pexels_key: str, historial: dict) -> None:
 
             audio_clip = AudioFileClip(ruta_audio)
             recursos_abiertos.append(audio_clip)
-            duracion = max(audio_clip.duration + 0.15, 2.0)
+            duracion = max(audio_clip.duration + 0.12, 1.9)
 
             ruta_vid = descargar_video_pexels_unico(
                 pexels_key, query, historial, usados_sesion, idx
@@ -1158,7 +1532,6 @@ def renderizar_video(datos: dict, pexels_key: str, historial: dict) -> None:
                     x1=0, y1=y_center - 960, x2=1080, y2=y_center + 960
                 )
 
-            # Alterna zoom in y zoom out rapido en cada corte para mayor dinamismo visual
             if idx % 2 == 0:
                 vid_zoom = vid_sub.resize(
                     lambda t, d=duracion: 1.0 + 0.08 * (t / d)
@@ -1168,21 +1541,31 @@ def renderizar_video(datos: dict, pexels_key: str, historial: dict) -> None:
                     lambda t, d=duracion: 1.08 - 0.08 * (t / d)
                 ).set_position("center")
 
-            progreso = (idx + 1) / total_esc
-            es_hook = idx == 0
-            es_cta = idx == len(escenas) - 1
+            vineta_clip = ImageClip(vineta_np).set_duration(duracion)
 
-            grupos_palabras = trocear_palabras_dinamicas(narration, duracion)
-            capas_overlay = []
-            for palabras_g, t_ini, t_dur in grupos_palabras:
+            if idx == 0:
+                modo = "hook"
+            elif idx in (2, 4):
+                modo = "comparativa"
+            elif idx == len(escenas) - 2:
+                modo = "producto"
+            elif idx == len(escenas) - 1:
+                modo = "cta"
+            else:
+                modo = "dato"
+
+            progreso = (idx + 1) / total_esc
+            eventos_karaoke = trocear_karaoke_palabra_a_palabra(narration, duracion)
+            capas_overlay = [vineta_clip]
+
+            for palabras_g, idx_act, t_ini, t_dur in eventos_karaoke:
                 frame_np = crear_frame_dinamico(
                     palabras_grupo=palabras_g,
+                    indice_activo=idx_act,
                     dato_superior=dato_sup,
                     progreso=progreso,
-                    es_hook=es_hook,
-                    hook_titulo=hook_titulo,
-                    hook_cifra=hook_cifra,
-                    es_cta=es_cta,
+                    modo_escena=modo,
+                    datos=datos,
                 )
                 clip_ov = (
                     ImageClip(frame_np)
@@ -1197,6 +1580,18 @@ def renderizar_video(datos: dict, pexels_key: str, historial: dict) -> None:
             clips_finales.append(comp)
 
         video_completo = concatenate_videoclips(clips_finales, method="compose")
+
+        # Mezclar cama sonora ambiental sutil si se genera con exito
+        ruta_cama = "cama_sonora_tmp.wav"
+        archivos_limpiar.append(ruta_cama)
+        if generar_cama_sonora_wav(video_completo.duration, ruta_cama):
+            cama_clip = AudioFileClip(ruta_cama).set_duration(
+                video_completo.duration
+            )
+            recursos_abiertos.append(cama_clip)
+            audio_mezclado = CompositeAudioClip([video_completo.audio, cama_clip])
+            video_completo = video_completo.set_audio(audio_mezclado)
+
         video_completo.write_videofile(
             "video_final.mp4",
             fps=30,
@@ -1229,10 +1624,10 @@ def renderizar_video(datos: dict, pexels_key: str, historial: dict) -> None:
 
 
 def exportar_metadatos(datos: dict) -> None:
-    tk_defecto = "Evita sobrecostes al importar de China #importacion #aduanas"
+    tk_defecto = "Evita sobrecostes al importar de China #importardechina #aduanas"
     tk = " ".join((datos.get("tiktok_caption") or tk_defecto).split())
-    if len(tk) > 86:
-        tk = tk[:86].rsplit(" ", 1)[0]
+    if len(tk) > 84:
+        tk = tk[:84].rsplit(" ", 1)[0]
     datos["tiktok_caption"] = tk
 
     metadatos = {
@@ -1278,14 +1673,14 @@ def main():
         log.error("Faltan GROQ_API_KEY o PEXELS_API_KEY.")
         sys.exit(1)
 
-    log.info("Arrancando Agencia 360 (Modo Gancho Viral + Subtitulos Dinamicos)...")
+    log.info("Arrancando Agencia 360 Pro (Frecuencia Full + SEO + Karaoke)...")
     historial = cargar_historial()
     tema = seleccionar_tema_nuevo(historial)
     log.info(f"Tema seleccionado hoy: {tema}")
 
     datos = generar_contenido_ia(groq_key, tema)
 
-    log.info("Fabricando Pines, Post IG y PDF LinkedIn con fotos unicas...")
+    log.info("Fabricando Pines SEO, Infografia IG y PDF LinkedIn B2B...")
     fotos = descargar_fotos_pexels_unicas(
         pexels_key, datos.get("pexels_photo_queries", []), historial, cantidad=4
     )
