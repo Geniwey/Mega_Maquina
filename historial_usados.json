@@ -138,7 +138,15 @@
     6170318,
     41467079,
     28743179,
-    35421859
+    35421859,
+    36743199,
+    31073841,
+    36506910,
+    6169103,
+    7744210,
+    7019176,
+    25913464,
+    36533873
   ],
   "pexels_photo_ids": [
     38915668,
@@ -220,7 +228,11 @@
     13593497,
     6170414,
     39152568,
-    32688485
+    32688485,
+    36652837,
+    7019304,
+    21657940,
+    10832142
   ],
   "temas_usados": [
     "Costes portuarios en destino THC y T3 que nadie incluye al presupuestar",
@@ -242,10 +254,11 @@
     "Como importar textiles y ropa sin bloqueo por etiquetado de composicion",
     "Sin marcado CE real aduanas destruye tu mercancia: como verificarlo",
     "El truco de dividir envios en paquetes pequenos que ya detecta aduanas",
-    "Que hacer si tu mercancia entra en circuito rojo en la aduana espanola"
+    "Que hacer si tu mercancia entra en circuito rojo en la aduana espanola",
+    "Los 5 documentos obligatorios antes de que el barco salga de Shenzhen"
   ],
   "tiktok_mensual": {
     "mes": "2026-12",
-    "count": 1
+    "count": 2
   }
 }
