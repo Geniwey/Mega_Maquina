@@ -258,7 +258,15 @@
     8347250,
     7019231,
     39448930,
-    27807391
+    27807391,
+    31450034,
+    35278163,
+    41586801,
+    6169978,
+    7744397,
+    6169420,
+    20681960,
+    34435054
   ],
   "pexels_photo_ids": [
     38915668,
@@ -400,7 +408,11 @@
     9808221,
     6169634,
     36652841,
-    3735930
+    3735930,
+    18950889,
+    4480797,
+    29106005,
+    36817238
   ],
   "temas_usados": [
     "Costes portuarios en destino THC y T3 que nadie incluye al presupuestar",
@@ -437,10 +449,11 @@
     "Como traer muestras desde China por avion sin que el courier te clave 90 EUR",
     "Cuando conviene traer por tren China-Europa frente a barco o avion",
     "Nunca pagues el 100% por adelantado a China sin inspeccion previa",
-    "Errores al pagar por transferencia SWIFT vs Trade Assurance en Alibaba"
+    "Errores al pagar por transferencia SWIFT vs Trade Assurance en Alibaba",
+    "Como calcular el coste puesto en almacen Landed Cost antes de comprar"
   ],
   "tiktok_mensual": {
     "mes": "2026-12",
-    "count": 2
+    "count": 3
   }
 }
