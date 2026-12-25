@@ -306,7 +306,15 @@
     7287317,
     6473954,
     41776053,
-    26077955
+    26077955,
+    39015722,
+    28459798,
+    34711281,
+    38726801,
+    5054367,
+    7019177,
+    17828699,
+    26923752
   ],
   "pexels_photo_ids": [
     38915668,
@@ -472,7 +480,11 @@
     7548828,
     6169580,
     29794628,
-    11155557
+    11155557,
+    14606460,
+    6169020,
+    10669613,
+    12378286
   ],
   "temas_usados": [
     "Costes portuarios en destino THC y T3 que nadie incluye al presupuestar",
@@ -515,10 +527,11 @@
     "Control SOIVRE y sanidad: productos que jamas debes importar sin permiso",
     "FOB vs CIF: la trampa oculta que usan los transitarios asiaticos",
     "Cuanto pagas realmente de aranceles e IVA al importar a Espana",
-    "Aduanas en Canarias, Ceuta y Melilla: errores tipicos con el DUA"
+    "Aduanas en Canarias, Ceuta y Melilla: errores tipicos con el DUA",
+    "Importar juguetes o productos infantiles: ensayos EN71 obligatorios"
   ],
   "tiktok_mensual": {
     "mes": "2026-12",
-    "count": 3
+    "count": 4
   }
 }
